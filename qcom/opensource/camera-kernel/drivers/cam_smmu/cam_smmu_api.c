@@ -4366,13 +4366,30 @@ static int cam_populate_smmu_context_banks(struct device *dev,
 	dma_set_max_seg_size(dev, DMA_BIT_MASK(32));
 	dma_set_seg_boundary(dev, (unsigned long)DMA_BIT_MASK(64));
 
-	if (iommu_cb_set.is_expanded_memory) {
-		CAM_DBG(CAM_SMMU, "[%s] setting max address mask", cb->name[0]);
-		/* the largest address is the min(dma_mask, value_from_iommu-dma_addr_pool) */
-		rc = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(64));
-		if (rc)
-			CAM_ERR(CAM_SMMU, "[%s] Failed in setting max address mask, rc %d",
-				cb->name[0], rc);
+	{
+		u64 pool[2];
+		u64 pool_end = 0;
+
+		if (!of_property_read_u64_array(dev->of_node,
+				"qcom,iommu-dma-addr-pool", pool, ARRAY_SIZE(pool)) &&
+		    pool[1] && !check_add_overflow(pool[0], pool[1] - 1, &pool_end)) {
+			dev->bus_dma_limit = min_not_zero(dev->bus_dma_limit, pool_end);
+			CAM_INFO(CAM_SMMU,
+				"[%s] honoring qcom,iommu-dma-addr-pool [%#llx..%#llx], bus_dma_limit=%#llx",
+				cb->name[0], pool[0], pool_end, dev->bus_dma_limit);
+		}
+
+		if (iommu_cb_set.is_expanded_memory) {
+			u64 dma_mask = (pool_end && pool_end <= DMA_BIT_MASK(32)) ?
+				DMA_BIT_MASK(32) : DMA_BIT_MASK(64);
+			CAM_DBG(CAM_SMMU, "[%s] setting max address mask %#llx",
+				cb->name[0], dma_mask);
+			/* the largest address is the min(dma_mask, value_from_iommu-dma_addr_pool) */
+			rc = dma_set_mask_and_coherent(dev, dma_mask);
+			if (rc)
+				CAM_ERR(CAM_SMMU, "[%s] Failed in setting max address mask, rc %d",
+					cb->name[0], rc);
+		}
 	}
 
 end:
