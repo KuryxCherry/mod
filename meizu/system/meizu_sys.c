@@ -18,6 +18,7 @@
 #include <linux/err.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/kernfs.h>
 #include "meizu_sys.h"
 
 
@@ -181,10 +182,19 @@ EXPORT_SYMBOL(mz_sysfs_create_directory);
 static struct kobject *m2381_class_get_kobj(struct class *cls)
 {
 	struct device *tmp = device_create(cls, NULL, 0, NULL, ".kobj_probe");
-	struct kobject *kobj;
+	struct kernfs_node *link_kn;
+	struct kobject *kobj = NULL;
+
 	if (IS_ERR(tmp))
 		return NULL;
-	kobj = kobject_get(tmp->kobj.parent);
+	link_kn = kernfs_find_and_get(tmp->kobj.sd, "subsystem");
+	if (link_kn) {
+		if (kernfs_type(link_kn) == KERNFS_LINK &&
+		    link_kn->symlink.target_kn &&
+		    link_kn->symlink.target_kn->priv)
+			kobj = kobject_get((struct kobject *)link_kn->symlink.target_kn->priv);
+		kernfs_put(link_kn);
+	}
 	device_unregister(tmp);
 	return kobj;
 }

@@ -53,6 +53,9 @@ struct mz_haptic_runtime {
 	bool class_link_registered;
 	struct class *timed_output_class;
 	struct kobject *timed_output_kobj;
+	struct device *timed_output_dev;
+	struct kobject *meizu_class_kobj;
+	bool meizu_class_motor_linked;
 };
 
 #endif

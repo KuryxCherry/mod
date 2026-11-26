@@ -12,6 +12,7 @@
  */
 
 #include <linux/module.h>
+#include <linux/kernfs.h>
 
 #include <linux/of_gpio.h>
 #include <linux/firmware.h>
@@ -3194,17 +3195,43 @@ static ssize_t dual_rtp_store(struct device *dev, struct device_attribute *attr,
 #include "meizu_control.inc"
 #include "meizu_misc.inc"
 
-static struct kobject *m2381_class_get_kobj(struct class *cls)
-{
-	struct device *tmp = device_create(cls, NULL, 0, NULL, ".kobj_probe");
-	struct kobject *kobj;
-	if (IS_ERR(tmp))
-		return NULL;
-	kobj = kobject_get(tmp->kobj.parent);
-	device_unregister(tmp);
-	return kobj;
-}
 
+
+
+static void m2381_link_meizu_motor(struct aw_haptic *aw, struct device *i2c_dev)
+{
+	struct kernfs_node *sub_kn, *mz_kn;
+	struct kobject *to_kobj = NULL, *cls_kobj, *mz_kobj;
+
+	if (!aw->meizu.timed_output_dev || !aw->meizu.timed_output_dev->kobj.sd)
+		return;
+	sub_kn = kernfs_find_and_get(aw->meizu.timed_output_dev->kobj.sd, "subsystem");
+	if (!sub_kn)
+		return;
+	if (kernfs_type(sub_kn) == KERNFS_LINK && sub_kn->symlink.target_kn &&
+	    sub_kn->symlink.target_kn->priv)
+		to_kobj = (struct kobject *)sub_kn->symlink.target_kn->priv;
+	if (to_kobj && to_kobj->parent && to_kobj->parent->sd) {
+		cls_kobj = to_kobj->parent;
+		mz_kn = kernfs_find_and_get(cls_kobj->sd, "meizu");
+		if (mz_kn) {
+			if (mz_kn->priv) {
+				mz_kobj = kobject_get((struct kobject *)mz_kn->priv);
+				if (mz_kobj) {
+					int rc = sysfs_create_link(mz_kobj, &i2c_dev->kobj, "motor");
+					if (!rc) {
+						aw->meizu.meizu_class_kobj = mz_kobj;
+						aw->meizu.meizu_class_motor_linked = true;
+					} else {
+						kobject_put(mz_kobj);
+					}
+				}
+			}
+			kernfs_put(mz_kn);
+		}
+	}
+	kernfs_put(sub_kn);
+}
 
 static DEVICE_ATTR(f0, S_IWUSR | S_IRUGO, f0_show, NULL);
 static DEVICE_ATTR(ram_f0, S_IWUSR | S_IRUGO, ram_f0_show, NULL);
@@ -3907,10 +3934,15 @@ static void aw_remove(struct i2c_client *i2c)
 	aw->aw_config_proc = NULL;
 	WRITE_ONCE(aw->tiktap_stop_flag, true);
 #endif
-	if (aw->meizu.timed_output_kobj) {
-		if (aw->meizu.class_link_registered)
-			sysfs_remove_link(aw->meizu.timed_output_kobj, "vibrator");
-		kobject_put(aw->meizu.timed_output_kobj);
+	if (aw->meizu.meizu_class_kobj) {
+		if (aw->meizu.meizu_class_motor_linked)
+			sysfs_remove_link(aw->meizu.meizu_class_kobj, "motor");
+		kobject_put(aw->meizu.meizu_class_kobj);
+		aw->meizu.meizu_class_kobj = NULL;
+	}
+	if (aw->meizu.timed_output_dev) {
+		device_unregister(aw->meizu.timed_output_dev);
+		aw->meizu.timed_output_dev = NULL;
 	}
 	if (aw->meizu.timed_output_class)
 		class_destroy(aw->meizu.timed_output_class);
@@ -4038,16 +4070,22 @@ static int aw_i2c_probe(struct i2c_client *i2c)
 		aw->meizu.timed_output_class = NULL;
 		goto fail;
 	}
-	aw->meizu.timed_output_kobj = m2381_class_get_kobj(aw->meizu.timed_output_class);
-	if (!aw->meizu.timed_output_kobj) {
-		ret = -ENODEV;
-		goto fail;
+	{
+		static const struct attribute_group *vibrator_attr_groups[] = {
+			&vibrator_attribute_group,
+			NULL,
+		};
+		aw->meizu.timed_output_dev = device_create_with_groups(
+			aw->meizu.timed_output_class, &i2c->dev, 0, aw,
+			vibrator_attr_groups, "vibrator");
+		if (IS_ERR(aw->meizu.timed_output_dev)) {
+			ret = PTR_ERR(aw->meizu.timed_output_dev);
+			aw->meizu.timed_output_dev = NULL;
+			goto fail;
+		}
+		aw->meizu.class_link_registered = true;
 	}
-	ret = sysfs_create_link(aw->meizu.timed_output_kobj,
-				&i2c->dev.kobj, "vibrator");
-	if (ret)
-		goto fail;
-	aw->meizu.class_link_registered = true;
+	m2381_link_meizu_motor(aw, &i2c->dev);
 	aw->meizu.misc.minor = MISC_DYNAMIC_MINOR;
 	aw->meizu.misc.name = "aw8697_haptic";
 	aw->meizu.misc.fops = &mz_haptic_file_ops;
