@@ -877,8 +877,9 @@ static int msm_vidc_populate_context_bank(struct device *dev,
 	list_add_tail(&cb->list, &core->dt->context_banks);
 	core_unlock(core, __func__);
 
-	iommu_set_fault_handler(cb->domain,
-		msm_vidc_smmu_fault_handler, (void *)core);
+	/* GKI DMA domains use the cookie for DMA-API IOVA allocation.
+	 * Keep the standard SMMU fault reporting for these context banks.
+	 */
 	dev_set_drvdata(dev, cb);
 
 	return 0;
@@ -926,11 +927,6 @@ void msm_vidc_release_context_bank(struct platform_device *pdev)
 
 	if (!cb || !core)
 		return;
-	/* Clearing the entry does not drain an already fetched callback. Keep
-	 * its cookie valid until parent depopulation destroys this domain and
-	 * arm-smmu synchronizes its context IRQ, before core/module release.
-	 */
-	iommu_set_fault_handler(cb->domain, NULL, core);
 	core_lock(core, __func__);
 	list_del_init(&cb->list);
 	core_unlock(core, __func__);
