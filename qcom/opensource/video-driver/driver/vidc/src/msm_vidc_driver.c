@@ -4414,6 +4414,7 @@ int msm_vidc_event_queue_init(struct msm_vidc_inst *inst)
 	int rc = 0;
 	int index;
 	struct msm_vidc_core *core;
+	struct file dummy_filp = { 0 };
 
 	if (!inst || !inst->core) {
 		d_vpr_e("%s: invalid params\n", __func__);
@@ -4430,7 +4431,7 @@ int msm_vidc_event_queue_init(struct msm_vidc_inst *inst)
 
 	v4l2_fh_init(&inst->event_handler, &core->vdev[index].vdev);
 	inst->event_handler.ctrl_handler = &inst->ctrl_handler;
-	v4l2_fh_add(&inst->event_handler, NULL);
+	v4l2_fh_add(&inst->event_handler, &dummy_filp);
 
 	return rc;
 }
@@ -4438,6 +4439,7 @@ int msm_vidc_event_queue_init(struct msm_vidc_inst *inst)
 int msm_vidc_event_queue_deinit(struct msm_vidc_inst *inst)
 {
 	int rc = 0;
+	struct file dummy_filp = { 0 };
 
 	if (!inst) {
 		d_vpr_e("%s: invalid params\n", __func__);
@@ -4450,7 +4452,7 @@ int msm_vidc_event_queue_deinit(struct msm_vidc_inst *inst)
 		return 0;
 	}
 
-	v4l2_fh_del(&inst->event_handler, NULL);
+	v4l2_fh_del(&inst->event_handler, &dummy_filp);
 	v4l2_fh_exit(&inst->event_handler);
 
 	return rc;
