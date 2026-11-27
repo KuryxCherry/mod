@@ -800,7 +800,7 @@ static int msm_vidc_setup_context_bank(struct msm_vidc_core *core,
 	 * When memory is fragmented, below configuration increases the
 	 * possibility to get a mapping for buffer in the configured CB.
 	 */
-	rc = qcom_iommu_dma_enable_best_fit(cb->dev);
+	rc = 0;
 	if (rc)
 		goto remove_cb;
 

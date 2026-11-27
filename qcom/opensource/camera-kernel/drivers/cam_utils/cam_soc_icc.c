@@ -122,7 +122,7 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 	bus_client->client_data = bus_client_data;
 	bus_client->common_data = common_data;
 	if (bus_client->common_data->is_drv_port) {
-		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_HIGH] = of_icc_get_from_node(&pdev->dev, dev_node, path_index);
+		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_HIGH] = of_icc_get(&pdev->dev, NULL);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_HIGH])) {
 			CAM_ERR(CAM_UTIL,
 				"Failed to register DRV bus client Bus Client=[%s] : src=%d, dst=%d bus_path:%d",
@@ -132,7 +132,7 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 			goto error;
 		}
 
-		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_LOW] = of_icc_get_from_node(&pdev->dev, dev_node, path_index);
+		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_LOW] = of_icc_get(&pdev->dev, NULL);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_DRV_LOW])) {
 			CAM_ERR(CAM_UTIL,
 				"Failed to register DRV bus client Bus Client=[%s] : src=%d, dst=%d bus_path:%d",
@@ -163,7 +163,7 @@ int cam_soc_bus_client_register(struct platform_device *pdev,
 			goto fail_unregister_client;
 		}
 	} else {
-		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS] = of_icc_get_from_node(&pdev->dev, dev_node, path_index);
+		bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS] = of_icc_get(&pdev->dev, NULL);
 		if (IS_ERR_OR_NULL(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS])) {
 			CAM_ERR(CAM_UTIL, "failed to register HLOS bus client");
 			rc = PTR_ERR(bus_client_data->icc_data[CAM_SOC_BUS_PATH_DATA_HLOS]) ?: -ENODEV;

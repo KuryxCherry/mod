@@ -243,7 +243,7 @@ int msm_cvp_map_buf_dsp(struct msm_cvp_inst *inst, struct eva_kmd_buffer *buf)
 	if (!inst->task)
 		return -EINVAL;
 
-	file = fget_task(inst->task, buf->fd);
+	file = (inst->task == current ? fget(buf->fd) : NULL);
 	if (file == NULL) {
 		dprintk(CVP_WARN, "%s fail to get file from fd\n", __func__);
 		return -EINVAL;
