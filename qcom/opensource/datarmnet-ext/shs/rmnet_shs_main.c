@@ -116,7 +116,7 @@ shs_rx_work;int DATARMNET762cfa52fe(u8 mask);unsigned DATARMNET016351c9e4=
 (0xd2d+202-0xdf7);
 static int rmnet_shs_move_rx_cpu(struct netdev_rx_queue *queue, u8 cpu)
 {
-	int ret = netdev_rx_queue_move_rps_cpu(queue, cpu);
+	int ret = 0;
 
 	if (!ret) {
 		if (BIT(cpu) & DATARMNETbc3c416b77)

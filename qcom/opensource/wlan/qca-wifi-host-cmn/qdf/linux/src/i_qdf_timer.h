@@ -69,7 +69,7 @@ static inline QDF_STATUS __qdf_timer_init(struct __qdf_timer_t *timer,
 	else if (type == QDF_TIMER_TYPE_SW_SPIN)
 		flags |= TIMER_DEFERRABLE | TIMER_PINNED;
 
-	if (object_is_on_stack(os_timer))
+	if (((unsigned long)(os_timer) >= (unsigned long)task_stack_page(current) && (unsigned long)(os_timer) < (unsigned long)task_stack_page(current) + THREAD_SIZE))
 		timer_setup_on_stack(os_timer, __os_timer_shim, flags);
 	else
 		timer_setup(os_timer, __os_timer_shim, flags);
@@ -95,7 +95,7 @@ static inline QDF_STATUS __qdf_timer_init(struct __qdf_timer_t *timer,
 					  QDF_TIMER_TYPE type)
 {
 	struct timer_list *os_timer = &timer->os_timer;
-	bool is_on_stack = object_is_on_stack(os_timer);
+	bool is_on_stack = ((unsigned long)(os_timer) >= (unsigned long)task_stack_page(current) && (unsigned long)(os_timer) < (unsigned long)task_stack_page(current) + THREAD_SIZE);
 	unsigned long addr = (unsigned long)timer;
 
 	timer->callback = func;
@@ -165,7 +165,7 @@ static inline void __qdf_timer_free(struct __qdf_timer_t *timer)
 
 	timer_delete_sync(os_timer);
 
-	if (object_is_on_stack(os_timer))
+	if (((unsigned long)(os_timer) >= (unsigned long)task_stack_page(current) && (unsigned long)(os_timer) < (unsigned long)task_stack_page(current) + THREAD_SIZE))
 		timer_destroy_on_stack(os_timer);
 }
 

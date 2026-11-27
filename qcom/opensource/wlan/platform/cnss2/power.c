@@ -789,12 +789,17 @@ static void cnss_disable_gpio_wake(void *data)
 	disable_irq_wake((unsigned long)data);
 }
 
+static int cnss_match_gpio_fwnode(struct gpio_chip *gc, const void *data)
+{
+	return gc->fwnode == data || (gc->parent && dev_fwnode(gc->parent) == data);
+}
+
 static int cnss_enable_gpio_wake(struct device *dev, u32 offset)
 {
 	struct device_node *node __free(device_node) =
 		of_parse_phandle(dev->of_node, "wlan-en-gpio", 0);
-	struct gpio_device *gdev __free(gpio_device_put) =
-		gpio_device_find_by_fwnode(of_fwnode_handle(node));
+	struct gpio_device *gdev =
+		gpio_device_find(of_fwnode_handle(node), cnss_match_gpio_fwnode);
 	struct gpio_desc *desc;
 	int irq, ret;
 
@@ -803,6 +808,7 @@ static int cnss_enable_gpio_wake(struct device *dev, u32 offset)
 	if (!gdev)
 		return -EPROBE_DEFER;
 	desc = gpio_device_get_desc(gdev, offset);
+	put_device(gpio_device_to_device(gdev));
 	if (IS_ERR(desc))
 		return PTR_ERR(desc);
 	irq = gpiod_to_irq(desc);

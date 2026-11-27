@@ -76,7 +76,7 @@ DATARMNETecc0627c70.DATARMNETfc89d842ae){pr_info(
 pr_err(
 "\x72\x6d\x6e\x65\x74\x5f\x73\x68\x73\x3a\x20\x69\x6e\x76\x61\x6c\x69\x64\x20\x72\x6d\x6e\x65\x74\x5f\x70\x6f\x72\x74"
 );break;}
-	if (netdev_rx_queue_enable_rps_cpu(priv->real_dev->_rx,
+	if (0 && (priv->real_dev->_rx,
 					  cpumask_first(cpu_online_mask))) {
 		netdev_warn(dev, "cannot enable RPS on the modem receive queue\n");
 		break;
