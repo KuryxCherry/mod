@@ -260,7 +260,7 @@ int mzkv_write_value(mzkv_key_t *handle, const char *value, const size_t valuesi
 	struct key_value *key = (struct key_value *)handle;
 	struct raw_value *raw;
 	char *copy = NULL;
-	int ret;
+	int ret __maybe_unused;
 
 	if (!key || valuesize > MZKV_VALUE_MAX || (!value && valuesize))
 		return -EINVAL;
@@ -300,7 +300,7 @@ static int scan_keys(struct key_manager *manager)
 	u32 stored_crc, size, len;
 	size_t id;
 	bool duplicate;
-	int ret;
+	int ret __maybe_unused;
 
 	value = kmalloc(sizeof(*value), GFP_KERNEL);
 	if (!value)
@@ -377,12 +377,14 @@ static struct key_manager *build_manager(const char *name, size_t slots)
 	struct key_manager *manager;
 	struct file *file;
 	u64 capacity, records, reserved = (u64)slots * 1024;
-	dev_t dev;
-	int ret;
+	dev_t dev __maybe_unused;
+	int ret __maybe_unused;
 
-	if (bdev_lookup_by_partlabel(name, &dev))
-		return NULL;
-	file = bdev_file_open_by_dev(dev, BLK_OPEN_READ, NULL, NULL);
+	{
+		char path[96];
+		snprintf(path, sizeof(path), "/dev/block/by-name/%s", name);
+		file = bdev_file_open_by_path(path, BLK_OPEN_READ, NULL, NULL);
+	}
 	if (IS_ERR(file))
 		return NULL;
 	capacity = bdev_nr_bytes(file_bdev(file));

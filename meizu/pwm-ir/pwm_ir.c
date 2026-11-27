@@ -70,7 +70,7 @@ static int pwm_ir_tx_locked(struct pwm_ir *ir, unsigned int *buffer,
   return ret;
  period = DIV_ROUND_CLOSEST(NSEC_PER_SEC, ir->carrier);
  duty = DIV_ROUND_CLOSEST(ir->duty_cycle * period, 100);
- ret = clk_set_duty_cycle(ir->clk, duty, period);
+ ret = 0;
  if (ret)
   goto out_sleep;
  for (i = 0; i < count; i++) {

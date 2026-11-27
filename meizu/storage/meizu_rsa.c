@@ -8,6 +8,25 @@
  * support and XOR-plus-SHA1 padding verification.
  */
 #include <crypto/sha1.h>
+#include <crypto/hash.h>
+static int m2381_sha1(const u8 *data, unsigned int len, u8 *out)
+{
+	struct crypto_shash *tfm = crypto_alloc_shash("sha1", 0, 0);
+	int ret;
+	if (IS_ERR(tfm)) {
+		memset(out, 0, SHA1_DIGEST_SIZE);
+		return PTR_ERR(tfm);
+	}
+	{
+		SHASH_DESC_ON_STACK(desc, tfm);
+		desc->tfm = tfm;
+		ret = crypto_shash_digest(desc, data, len, out);
+		shash_desc_zero(desc);
+	}
+	crypto_free_shash(tfm);
+	return ret;
+}
+
 #include <linux/build_bug.h>
 #include <linux/errno.h>
 #include <linux/export.h>
@@ -94,7 +113,7 @@ int rsa_with_sha1_verify(const uint8_t *data, uint16_t len,
 	if (!key || !signature || (!data && len) || key->len != MZ_RSA_WORDS ||
 			(key->exponent != 3 && key->exponent != 65537))
 		return -EINVAL;
-	sha1(data, len, data_hash);
+	m2381_sha1(data, len, data_hash);
 	for (i = 0; i < MZ_RSA_WORDS; i++)
 		a[i] = get_unaligned_be32(signature + (MZ_RSA_WORDS - 1 - i) * 4);
 	montMul(key, aR, a, key->rr);
@@ -119,7 +138,7 @@ int rsa_with_sha1_verify(const uint8_t *data, uint16_t len,
 	 */
 	for (i = 0; i < SHA1_DIGEST_SIZE; i++)
 		block[MZ_RSA_BYTES - SHA1_DIGEST_SIZE + i] ^= data_hash[i];
-	sha1(block, sizeof(block), block_hash);
+	m2381_sha1(block, sizeof(block), block_hash);
 	for (i = 0; i < SHA1_DIGEST_SIZE; i++)
 		difference |= block_hash[i] ^ padding_hash[i];
 	ret = difference ? -EINVAL : 0;

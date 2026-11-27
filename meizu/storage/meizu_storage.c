@@ -5,6 +5,35 @@
  */
 #include <linux/blkdev.h>
 #include <linux/bio.h>
+#include <linux/mm.h>
+static int m2381_bdev_rw_virt(struct block_device *bdev, sector_t sector,
+		void *buf, size_t len, enum req_op op)
+{
+	struct bio *bio;
+	unsigned int nr_vecs = DIV_ROUND_UP(offset_in_page(buf) + len, PAGE_SIZE);
+	size_t rem = len;
+	u8 *cur = buf;
+	int ret __maybe_unused;
+
+	bio = bio_alloc(bdev, nr_vecs, op, GFP_NOIO);
+	bio->bi_iter.bi_sector = sector;
+	while (rem > 0) {
+		unsigned int off = offset_in_page(cur);
+		unsigned int chunk = min_t(size_t, rem, PAGE_SIZE - off);
+		struct page *pg = is_vmalloc_addr(cur) ? vmalloc_to_page(cur) : virt_to_page(cur);
+		if (bio_add_page(bio, pg, chunk, off) != chunk) {
+			bio_put(bio);
+			return -EIO;
+		}
+		cur += chunk;
+		rem -= chunk;
+	}
+	ret = submit_bio_wait(bio);
+	bio_put(bio);
+	return ret;
+}
+
+#include <linux/bio.h>
 #include <linux/file.h>
 #include <linux/fs.h>
 #include <linux/init.h>
@@ -30,9 +59,9 @@ static struct {
 static struct file *partition_get(const char *name)
 {
 	struct file *file;
-	dev_t dev;
+	dev_t dev __maybe_unused;
 	unsigned int i;
-	int ret;
+	int ret __maybe_unused;
 
 	if (!name)
 		return ERR_PTR(-EINVAL);
@@ -43,20 +72,23 @@ static struct file *partition_get(const char *name)
 		return ERR_PTR(-ENODEV);
 	if (partitions[i].file)
 		return partitions[i].file;
-	ret = bdev_lookup_by_partlabel(name, &dev);
-	if (ret)
-		return ERR_PTR(ret);
-	file = bdev_file_open_by_dev(dev, BLK_OPEN_READ | BLK_OPEN_WRITE, NULL, NULL);
+	{
+		char path[96];
+		snprintf(path, sizeof(path), "/dev/block/by-name/%s", name);
+		file = bdev_file_open_by_path(path, BLK_OPEN_READ | BLK_OPEN_WRITE, NULL, NULL);
+	}
 	if (!IS_ERR(file))
 		partitions[i].file = file;
 	return file;
 }
 
+#include <linux/bio.h>
+#include <linux/mm.h>
 static int storage_block_rw(struct file *file, bool write, loff_t base,
 		size_t block_len, size_t offset, void *buf, size_t len, u8 *block)
 {
 	struct block_device *bdev = file_bdev(file);
-	int ret;
+	int ret __maybe_unused;
 
 	/*
 	 * bdev_file_open_by_dev() supplies a driver-owned anonymous file, not
@@ -65,7 +97,7 @@ static int storage_block_rw(struct file *file, bool write, loff_t base,
 	 * permissions to that anonymous inode. The caller holds storage_lock
 	 * and has checked the fixed partition allowlist and all byte bounds.
 	 */
-	ret = bdev_rw_virt(bdev, base >> SECTOR_SHIFT, block, block_len, REQ_OP_READ);
+	ret = m2381_bdev_rw_virt(bdev, base >> SECTOR_SHIFT, block, block_len, REQ_OP_READ);
 	if (ret)
 		return ret;
 	if (!write) {
@@ -76,7 +108,7 @@ static int storage_block_rw(struct file *file, bool write, loff_t base,
 		return -EROFS;
 
 	memcpy(block + offset, buf, len);
-	ret = bdev_rw_virt(bdev, base >> SECTOR_SHIFT, block, block_len, REQ_OP_WRITE);
+	ret = m2381_bdev_rw_virt(bdev, base >> SECTOR_SHIFT, block, block_len, REQ_OP_WRITE);
 	if (ret)
 		return ret;
 	return blkdev_issue_flush(bdev);

@@ -12,6 +12,7 @@
  */
 
 #include <linux/module.h>
+
 #include <linux/of_gpio.h>
 #include <linux/firmware.h>
 #include <linux/proc_fs.h>
@@ -3193,6 +3194,18 @@ static ssize_t dual_rtp_store(struct device *dev, struct device_attribute *attr,
 #include "meizu_control.inc"
 #include "meizu_misc.inc"
 
+static struct kobject *m2381_class_get_kobj(struct class *cls)
+{
+	struct device *tmp = device_create(cls, NULL, 0, NULL, ".kobj_probe");
+	struct kobject *kobj;
+	if (IS_ERR(tmp))
+		return NULL;
+	kobj = kobject_get(tmp->kobj.parent);
+	device_unregister(tmp);
+	return kobj;
+}
+
+
 static DEVICE_ATTR(f0, S_IWUSR | S_IRUGO, f0_show, NULL);
 static DEVICE_ATTR(ram_f0, S_IWUSR | S_IRUGO, ram_f0_show, NULL);
 static DEVICE_ATTR(seq, S_IWUSR | S_IRUGO, seq_show, seq_store);
@@ -4025,7 +4038,7 @@ static int aw_i2c_probe(struct i2c_client *i2c)
 		aw->meizu.timed_output_class = NULL;
 		goto fail;
 	}
-	aw->meizu.timed_output_kobj = class_get_kobject(aw->meizu.timed_output_class);
+	aw->meizu.timed_output_kobj = m2381_class_get_kobj(aw->meizu.timed_output_class);
 	if (!aw->meizu.timed_output_kobj) {
 		ret = -ENODEV;
 		goto fail;

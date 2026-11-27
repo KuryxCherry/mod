@@ -178,12 +178,23 @@ int mz_sysfs_create_directory(struct mz_sysfs_directory *dir, void *data)
 }
 EXPORT_SYMBOL(mz_sysfs_create_directory);
 
+static struct kobject *m2381_class_get_kobj(struct class *cls)
+{
+	struct device *tmp = device_create(cls, NULL, 0, NULL, ".kobj_probe");
+	struct kobject *kobj;
+	if (IS_ERR(tmp))
+		return NULL;
+	kobj = kobject_get(tmp->kobj.parent);
+	device_unregister(tmp);
+	return kobj;
+}
+
 static int __init meizu_sys_init(void)
 {
 	meizu_class = class_create("meizu");
 	if (IS_ERR(meizu_class))
 		return PTR_ERR(meizu_class);
-	meizu_class_root = class_get_kobject(meizu_class);
+	meizu_class_root = m2381_class_get_kobj(meizu_class);
 	if (!meizu_class_root) {
 		class_destroy(meizu_class);
 		return -ENODEV;
