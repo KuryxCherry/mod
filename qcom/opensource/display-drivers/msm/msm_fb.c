@@ -237,7 +237,7 @@ struct drm_framebuffer *msm_framebuffer_init(struct drm_device *dev,
 			unsigned int width = drm_format_info_plane_width(info, mode_cmd->width, i);
 			unsigned int height = drm_format_info_plane_height(info, mode_cmd->height, i);
 			u64 min_size = (u64)(height - 1) * mode_cmd->pitches[i] +
-					drm_format_info_min_pitch(info, i, width) +
+					((uint64_t)(width / (i ? info->hsub : 1)) * info->cpp[i]) +
 					mode_cmd->offsets[i];
 
 			if (!bos[i] || bos[i]->size < min_size) {

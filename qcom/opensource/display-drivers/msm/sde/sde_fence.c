@@ -653,8 +653,8 @@ void sde_fence_dump(struct dma_fence *fence)
 	int status = dma_fence_get_status(fence);
 
 	rcu_read_lock();
-	driver = dma_fence_driver_name(fence);
-	timeline = dma_fence_timeline_name(fence);
+	driver = (fence->ops->get_driver_name(fence));
+	timeline = (fence->ops->get_timeline_name(fence));
 	SDE_ERROR("fence driver:%s timeline:%s context:%llu seqno:%llu status:%d flags:%lx\n",
 		  rcu_dereference(driver),
 		  rcu_dereference(timeline), fence->context,
@@ -1064,7 +1064,7 @@ void sde_fence_timeline_status(struct sde_fence_context *ctx,
 
 void sde_fence_list_dump(struct dma_fence *fence, struct seq_file **s)
 {
-	dma_fence_describe(fence, *s);
+	seq_printf(*s, "%s-%s %llu-%llu %s", fence->ops->get_driver_name(fence), fence->ops->get_timeline_name(fence), fence->context, fence->seqno, test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags) ? "signaled" : "active");
 }
 
 void sde_debugfs_timeline_dump(struct sde_fence_context *ctx,

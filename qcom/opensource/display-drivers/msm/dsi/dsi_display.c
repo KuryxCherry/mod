@@ -6472,15 +6472,19 @@ void dsi_display_dev_remove(struct platform_device *pdev)
 	mutex_unlock(&meizu_display_registry_lock);
 
 	/* Release callbacks before the existing explicit devm_kfree(display). */
-	if (display->meizu_sysfs_kobj)
-		devm_release_action(&pdev->dev, dsi_display_meizu_remove_kernel_sysfs,
+	if (display->meizu_sysfs_kobj) {
+		devm_remove_action_nowarn(&pdev->dev, dsi_display_meizu_remove_kernel_sysfs,
 			display);
+		dsi_display_meizu_remove_kernel_sysfs(display);
+	}
 	if (display->meizu_sysfs_link_registered) {
-		devm_release_action(&pdev->dev, dsi_display_meizu_remove_link, NULL);
+		devm_remove_action_nowarn(&pdev->dev, dsi_display_meizu_remove_link, NULL);
+		dsi_display_meizu_remove_link(NULL);
 		display->meizu_sysfs_link_registered = false;
 	}
 	if (display->meizu_sysfs_group_created) {
-		devm_release_action(&pdev->dev, dsi_display_meizu_remove_attr_group, &pdev->dev);
+		devm_remove_action_nowarn(&pdev->dev, dsi_display_meizu_remove_attr_group, &pdev->dev);
+		dsi_display_meizu_remove_attr_group(&pdev->dev);
 		display->meizu_sysfs_group_created = false;
 	}
 

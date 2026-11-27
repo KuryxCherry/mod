@@ -155,7 +155,7 @@ int msm_dss_get_gpio_io_mem(const int gpio_pin, struct list_head *mem_list)
 		goto parse_fail;
 	}
 	rc = kalama_gpio_get_mmio(dev_of_node(gpio_device_to_device(gdev)),
-				 gpio_pin - gpio_device_get_base(gdev), &res);
+				 gpio_pin - gpio_device_get_chip(gdev)->base, &res);
 	if (rc)
 		goto parse_fail;
 

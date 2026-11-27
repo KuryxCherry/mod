@@ -361,9 +361,16 @@ static void kgsl_destroy_anon(struct kgsl_memdesc *memdesc)
 	if (memdesc->priv & KGSL_MEMDESC_MAPPED)
 		return;
 
-	for_each_sgtable_sg(memdesc->sgt, sg, i)
-		unpin_user_page_range_dirty_lock(sg_page(sg), sg->length >> PAGE_SHIFT,
-						!(memdesc->flags & KGSL_MEMFLAGS_GPUREADONLY));
+	for_each_sgtable_sg(memdesc->sgt, sg, i) {
+		unsigned long npages = sg->length >> PAGE_SHIFT;
+		unsigned long p;
+		bool dirty = !(memdesc->flags & KGSL_MEMFLAGS_GPUREADONLY);
+
+		for (p = 0; p < npages; p++) {
+			struct page *pg = pfn_to_page(page_to_pfn(sg_page(sg)) + p);
+			unpin_user_pages_dirty_lock(&pg, 1, dirty);
+		}
+	}
 
 	sg_free_table(memdesc->sgt);
 	kfree(memdesc->sgt);
@@ -5117,7 +5124,7 @@ static bool kgsl_usage_sysrq_registered;
 
 void kgsl_core_exit(void)
 {
-	sysstats_unregister_kgsl_stats_cb();
+	/* sysstats removed */
 #if IS_ENABLED(CONFIG_QCOM_KGSL_MEIZU_DIAGNOSTICS)
 	if (kgsl_usage_sysrq_registered) {
 		unregister_sysrq_key('y', &kgsl_usage_sysrq_op);
@@ -5276,7 +5283,7 @@ int __init kgsl_core_init(void)
 	memfree.list = kcalloc(MEMFREE_ENTRIES, sizeof(struct memfree_entry),
 		GFP_KERNEL);
 
-	sysstats_register_kgsl_stats_cb(kgsl_get_stats);
+	/* sysstats removed */
 	trace_kgsl_boot_marker("M - DRIVER KGSL Ready");
 
 	return 0;
