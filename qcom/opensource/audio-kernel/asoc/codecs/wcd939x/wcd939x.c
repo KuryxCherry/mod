@@ -14,6 +14,7 @@
 #include <linux/stringify.h>
 #include <linux/regulator/consumer.h>
 #include <sound/soc.h>
+#include "soc_multi_compat.h"
 #include <sound/tlv.h>
 #include <soc/soundwire.h>
 #include <linux/regmap.h>
