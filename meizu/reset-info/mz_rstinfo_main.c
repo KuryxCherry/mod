@@ -8,6 +8,7 @@
 #include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/module.h>
+#include <linux/namei.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/rtc.h>
@@ -614,6 +615,8 @@ static int mz_rstinfo_probe(struct platform_device *pdev)
   { "kelog", 0664, &kelog_ops },
  };
  struct proc_dir_entry *stability;
+ struct path stability_path;
+ u32 storage_magic;
  int ret, i;
  char path[64];
  mutex_lock(&registry_lock);
@@ -636,8 +639,20 @@ static int mz_rstinfo_probe(struct platform_device *pdev)
  ret = sysfs_create_file(rstinfo_kobj, &rstinfo_enable_attr.attr);
  if (ret)
   goto remove;
- /* /proc/stability can be shared. Own only our leaves, never delete the root. */
- stability = proc_mkdir("stability", NULL);
+ /* Reuse the shared directory when another stability driver owns it. */
+ ret = kern_path("/proc/stability", LOOKUP_DIRECTORY, &stability_path);
+ if (!ret) {
+  path_put(&stability_path);
+  stability = NULL;
+ } else if (ret == -ENOENT) {
+  stability = proc_mkdir("stability", NULL);
+  if (!stability) {
+   ret = -ENOMEM;
+   goto remove;
+  }
+ } else {
+  goto remove;
+ }
  for (i = 0; i < ARRAY_SIZE(files); i++) {
   if (stability)
    proc_nodes[i] = proc_create_data(files[i].name, files[i].mode, stability,
@@ -658,6 +673,13 @@ static int mz_rstinfo_probe(struct platform_device *pdev)
   ret = rstinfo_ssr_init(stability);
  if (ret)
   goto remove;
+ /*
+  * Cache the block-device file while the loader can resolve its path.
+  * The delayed worker can still retry if the partition is not ready.
+  */
+ ret = read_partition(&storage_magic, 0, sizeof(storage_magic));
+ if (ret)
+  dev_warn(&pdev->dev, "initial rstinfo partition read failed: %d\n", ret);
  device_bound = true;
  schedule_delayed_work(&rstinfo_work, 2 * HZ);
  mutex_unlock(&registry_lock);
