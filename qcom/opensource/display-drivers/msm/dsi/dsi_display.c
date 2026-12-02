@@ -8932,31 +8932,32 @@ int dsi_display_enable(struct dsi_display *display)
 			display->panel->mi_cfg.feature_val[DISP_FEATURE_FLAT_MODE] = FEATURE_ON;
 			display->panel->mi_cfg.flat_cfg.cur_flat_state = FEATURE_ON;
 		}
-		DSI_DEBUG("cont splash enabled, display enable not required\n");
-		dsi_display_panel_id_notification(display);
-		if(mi_get_panel_id_by_dsi_panel(display->panel) == M2_PANEL_PA){
-			mi_dsi_display_manufacturer_info_init(display);
-		}
-		if (mi_cfg->panel_build_id_read_needed) {
-			if (mi_dsi_display_read_panel_build_id(display) <= 0)
-				DSI_INFO("[%s] DSI display read panel build id failed\n", display->name);
-		}
+		if (!splash_dms) {
+			DSI_DEBUG("cont splash enabled, display enable not required\n");
+			dsi_display_panel_id_notification(display);
+			if (mi_get_panel_id_by_dsi_panel(display->panel) == M2_PANEL_PA) {
+				mi_dsi_display_manufacturer_info_init(display);
+			}
+			if (mi_cfg->panel_build_id_read_needed) {
+				if (mi_dsi_display_read_panel_build_id(display) <= 0)
+					DSI_INFO("[%s] DSI display read panel build id failed\n", display->name);
+			}
 
-		if (mi_get_panel_id_by_dsi_panel(display->panel) == M1_PANEL_PA){
-			DSI_INFO("[%s] peak_hdr_mode read\n", display->name);
-			rc = mi_dsi_panel_read_peak_hdr_gamma(display->panel);
-			if (rc < 0)
-				DSI_ERR("[%s] peak_hdr_mode read failed, rc=%d\n",
-					display->name, rc);
-		}
+			if (mi_get_panel_id_by_dsi_panel(display->panel) == M1_PANEL_PA) {
+				DSI_INFO("[%s] peak_hdr_mode read\n", display->name);
+				rc = mi_dsi_panel_read_peak_hdr_gamma(display->panel);
+				if (rc < 0)
+					DSI_ERR("[%s] peak_hdr_mode read failed, rc=%d\n",
+						display->name, rc);
+			}
 
-		if (mi_get_panel_id_by_dsi_panel(display->panel) == N11_PANEL_PA){
-			DSI_INFO("[%s] peak_hdr_mode read\n", display->name);
-			rc = mi_dsi_panel_read_peak_hdr_gamma_N11(display->panel);
-			if (rc < 0)
-				DSI_ERR("[%s] peak_hdr_mode read failed, rc=%d\n",
-					display->name, rc);
-		}
+			if (mi_get_panel_id_by_dsi_panel(display->panel) == N11_PANEL_PA) {
+				DSI_INFO("[%s] peak_hdr_mode read\n", display->name);
+				rc = mi_dsi_panel_read_peak_hdr_gamma_N11(display->panel);
+				if (rc < 0)
+					DSI_ERR("[%s] peak_hdr_mode read failed, rc=%d\n",
+						display->name, rc);
+			}
 
 			return 0;
 		}
