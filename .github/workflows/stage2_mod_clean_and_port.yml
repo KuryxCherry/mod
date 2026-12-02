@@ -1,0 +1,1628 @@
+name: Stage 2 Clean Non-Socrates Hooks & Port Socrates qti_battery_charger
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run only (do not push)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  stage2-mod:
+    name: Clean mod repo & port socrates qti_battery_charger (6.18)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout KuryxCherry/mod (socrates-6.18)
+        uses: actions/checkout@v4
+        with:
+          ref: socrates-6.18
+          fetch-depth: 1
+          path: mod
+
+      - name: Fetch read-only 5.15 socrates qti_battery_charger.c
+        run: |
+          set -euo pipefail
+          mkdir -p ref515
+          curl -fsSL --retry 3 \
+            "https://raw.githubusercontent.com/KuryxCherry/android_kernel_xiaomi_sm8550/a2926f5da8e0cf196a0763210d06678d80a12b92/drivers/power/supply/qti_battery_charger.c" \
+            -o ref515/qti_battery_charger.c
+          ls -la ref515/qti_battery_charger.c
+
+      - name: Clean residual non-socrates hooks and port qti_battery_charger to Linux 6.18
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          mod = pathlib.Path("mod")
+          src515 = pathlib.Path("ref515/qti_battery_charger.c").read_text(encoding="utf-8")
+
+          def replace_exact(rel: str, old: str, new: str, label: str = ""):
+              p = mod / rel
+              txt = p.read_text(encoding="utf-8")
+              if old not in txt:
+                  raise RuntimeError(f"Anchor not found in {rel} ({label}):\n{old[:240]}")
+              cnt = txt.count(old)
+              if cnt != 1:
+                  raise RuntimeError(f"Anchor matched {cnt} times in {rel} ({label})")
+              p.write_text(txt.replace(old, new, 1), encoding="utf-8")
+
+          def replace_span(rel: str, start_marker: str, end_marker: str, new: str, label: str = ""):
+              p = mod / rel
+              txt = p.read_text(encoding="utf-8")
+              i = txt.find(start_marker)
+              if i < 0:
+                  raise RuntimeError(f"Start marker not found in {rel} ({label}): {start_marker[:120]}")
+              j = txt.find(end_marker, i + len(start_marker))
+              if j < 0:
+                  raise RuntimeError(f"End marker not found in {rel} ({label}): {end_marker[:120]}")
+              j_end = j + len(end_marker)
+              p.write_text(txt[:i] + new + txt[j_end:], encoding="utf-8")
+
+          # ------------------------------------------------------------------
+          # 1. Remove the 20 residual non-socrates board files
+          # ------------------------------------------------------------------
+          remove_files = [
+              "qcom/opensource/audio-kernel/asoc/kalama-meizu.inc",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_actuator/cam_actuator_meizu.c",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_actuator/cam_actuator_meizu.h",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_eeprom/cam_eeprom_meizu.c",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_eeprom/cam_eeprom_meizu.h",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_eeprom/cam_eeprom_meizu_golden.h",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_eeprom/cam_eeprom_meizu_tables.c",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_flash/cam_flash_meizu.c",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_flash/cam_flash_meizu.h",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_flash/cam_flash_meizu_provider.c",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_flash/cam_flash_meizu_provider.h",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_flash/cam_flash_meizu_sy7808.c",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_flash/cam_flash_meizu_sy7808.h",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_ois/cam_ois_meizu.c",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_ois/cam_ois_meizu.h",
+              "qcom/opensource/camera-kernel/drivers/cam_sensor_module/cam_ois/cam_ois_meizu_firmware.h",
+              "qcom/opensource/display-drivers/msm/dsi/dsi_meizu.c",
+              "qcom/opensource/display-drivers/msm/dsi/dsi_meizu.h",
+              "qcom/opensource/touch-drivers/goodix_berlin_driver/goodix_meizu.c",
+              "qcom/opensource/touch-drivers/goodix_berlin_driver/goodix_meizu.h",
+          ]
+          for rf in remove_files:
+              p = mod / rf
+              if p.exists():
+                  p.unlink()
+                  print(f"[RM] {rf}")
+
+          # ------------------------------------------------------------------
+          # 2. Clean display-drivers/msm hooks
+          # ------------------------------------------------------------------
+          disp_kb = "qcom/opensource/display-drivers/msm/Kbuild"
+          replace_exact(
+              disp_kb,
+              "KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/m2391-modules/qcom/opensource/display-drivers/hdcp/Module.symvers\n"
+              "KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/m2391-modules/qcom/opensource/display-drivers/msm/Module.symvers\n",
+              "",
+              "disp-kbuild-symvers",
+          )
+          replace_exact(disp_kb, "\t\t\t\t\t dsi/dsi_meizu.o \\\n", "", "disp-kbuild-meizu-obj")
+
+          disp_c = "qcom/opensource/display-drivers/msm/dsi/dsi_display.c"
+          replace_exact(disp_c, '#include "dsi_meizu.h"\n', "", "disp-inc-1")
+          replace_exact(disp_c, '#include "../../../../../meizu/system/meizu_sys.h"\n', "", "disp-inc-2")
+          replace_span(
+              disp_c,
+              "static ssize_t aod_show(struct device *dev, struct device_attribute *attr,\n",
+              "\treturn devm_add_action_or_reset(dev, dsi_display_meizu_remove_kernel_sysfs,\n\t\tdisplay);\n}\n",
+              "",
+              "disp-top-helpers",
+          )
+          replace_exact(
+              disp_c,
+              """{
+          \tstruct dsi_display *display = disp;
+          \tint rc = 0;
+          \tbool meizu_panel;
+
+          \tif (!display || !display->panel) {
+          \t\tDSI_ERR("invalid display/panel\\n");
+          \t\treturn -EINVAL;
+          \t}
+          \tmeizu_panel = dsi_panel_is_m2391(display->panel);
+          \tif (meizu_panel)
+          \t\tmutex_lock(&display->display_lock);
+
+          \tswitch (power_mode) {
+          \tcase SDE_MODE_DPMS_LP1:
+          \t\trc = dsi_panel_set_lp1(display->panel);
+          \t\tif (dsi_panel_is_m2391(display->panel)) {
+          \t\t\tdisplay->meizu_aod_light_mode = 2;
+          \t\t\tdisplay->meizu_aod_requested = true;
+          \t\t}
+          \t\tbreak;
+          \tcase SDE_MODE_DPMS_LP2:
+          \t\tif (!dsi_panel_is_m2391(display->panel))
+          \t\t\trc = dsi_panel_set_lp2(display->panel);
+          \t\tbreak;
+          \tcase SDE_MODE_DPMS_ON:
+          \t\tif ((display->panel->power_mode == SDE_MODE_DPMS_LP1) ||
+          \t\t\t(display->panel->power_mode == SDE_MODE_DPMS_LP2)) {
+          \t\t\trc = dsi_panel_set_nolp(display->panel);
+          \t\t\tif (dsi_panel_is_m2391(display->panel)) {
+          \t\t\t\tdisplay->meizu_aod_light_mode = 2;
+          \t\t\t\tdisplay->meizu_aod_requested = false;
+          \t\t\t}
+          \t\t}
+          \t\tbreak;
+          \tcase SDE_MODE_DPMS_OFF:
+          \tdefault:
+          \t\tgoto unlock;
+          \t}
+
+          \tSDE_EVT32(display->panel->power_mode, power_mode, rc);
+          \tDSI_DEBUG("Power mode transition from %d to %d %s",
+          \t\t\tdisplay->panel->power_mode, power_mode,
+          \t\t\trc ? "failed" : "successful");
+          \tif (!rc)
+          \t\tdisplay->panel->power_mode = power_mode;
+
+          unlock:
+          \tif (meizu_panel)
+          \t\tmutex_unlock(&display->display_lock);
+          \treturn rc;
+          }""",
+              """{
+          \tstruct dsi_display *display = disp;
+          \tint rc = 0;
+
+          \tif (!display || !display->panel) {
+          \t\tDSI_ERR("invalid display/panel\\n");
+          \t\treturn -EINVAL;
+          \t}
+
+          \tswitch (power_mode) {
+          \tcase SDE_MODE_DPMS_LP1:
+          \t\trc = dsi_panel_set_lp1(display->panel);
+          \t\tbreak;
+          \tcase SDE_MODE_DPMS_LP2:
+          \t\trc = dsi_panel_set_lp2(display->panel);
+          \t\tbreak;
+          \tcase SDE_MODE_DPMS_ON:
+          \t\tif ((display->panel->power_mode == SDE_MODE_DPMS_LP1) ||
+          \t\t\t(display->panel->power_mode == SDE_MODE_DPMS_LP2)) {
+          \t\t\trc = dsi_panel_set_nolp(display->panel);
+          \t\t}
+          \t\tbreak;
+          \tcase SDE_MODE_DPMS_OFF:
+          \tdefault:
+          \t\treturn rc;
+          \t}
+
+          \tSDE_EVT32(display->panel->power_mode, power_mode, rc);
+          \tDSI_DEBUG("Power mode transition from %d to %d %s",
+          \t\t\tdisplay->panel->power_mode, power_mode,
+          \t\t\trc ? "failed" : "successful");
+          \tif (!rc)
+          \t\tdisplay->panel->power_mode = power_mode;
+
+          \treturn rc;
+          }""",
+              "disp-power-mode",
+          )
+          replace_exact(
+              disp_c,
+              "\tif (dsi_panel_is_m2391(display->panel) && dsi_meizu_log_enabled(BIT(0)))\n"
+              "\t\tdsi_meizu_log_command(cmd);\n",
+              "",
+              "disp-cmd-log",
+          )
+          replace_exact(
+              disp_c,
+              "\tif (dsi_display_meizu_register_bark(display))\n"
+              '\t\tDSI_ERR("failed to register Meizu power-key bark callback\\n");\n',
+              "",
+              "disp-reg-bark",
+          )
+          replace_exact(
+              disp_c,
+              "\tdsi_display_meizu_unregister_bark(display);\n"
+              "\tmutex_lock(&display->display_lock);\n",
+              "\tmutex_lock(&display->display_lock);\n",
+              "disp-unreg-bark-1",
+          )
+          replace_exact(
+              disp_c,
+              """\trc = component_add(&pdev->dev, &dsi_display_comp_ops);
+          \tif (rc)
+          \t\tDSI_ERR("component add failed, rc=%d\\n", rc);
+          \telse if (dsi_display_meizu_sysfs_init(display))
+          \t\tDSI_ERR("failed to create Meizu display sysfs group\\n");
+
+          \tif (!rc) {
+          \t\tmutex_lock(&meizu_display_registry_lock);
+          \t\tif (!strcmp(display->display_type, "primary") &&
+          \t\t\t(!meizu_public_primary || meizu_public_primary == display))
+          \t\t\tWRITE_ONCE(meizu_public_primary, display);
+          \t\telse if (!strcmp(display->display_type, "secondary"))
+          \t\t\tWRITE_ONCE(meizu_public_secondary, display);
+          \t\tmutex_unlock(&meizu_display_registry_lock);
+          \t}""",
+              """\trc = component_add(&pdev->dev, &dsi_display_comp_ops);
+          \tif (rc)
+          \t\tDSI_ERR("component add failed, rc=%d\\n", rc);""",
+              "disp-comp-add",
+          )
+          replace_exact(
+              disp_c,
+              """\tdsi_display_meizu_unregister_bark(display);
+          \tmutex_lock(&meizu_display_registry_lock);
+          \tif (meizu_public_primary == display) WRITE_ONCE(meizu_public_primary, NULL);
+          \tif (meizu_public_secondary == display) WRITE_ONCE(meizu_public_secondary, NULL);
+          \tmutex_unlock(&meizu_display_registry_lock);
+
+          \t/* Release callbacks before the existing explicit devm_kfree(display). */
+          \tif (display->meizu_sysfs_kobj) {
+          \t\tdevm_remove_action_nowarn(&pdev->dev, dsi_display_meizu_remove_kernel_sysfs,
+          \t\t\tdisplay);
+          \t\tdsi_display_meizu_remove_kernel_sysfs(display);
+          \t}
+          \tif (display->meizu_sysfs_link_registered) {
+          \t\tdevm_remove_action_nowarn(&pdev->dev, dsi_display_meizu_remove_link, NULL);
+          \t\tdsi_display_meizu_remove_link(NULL);
+          \t\tdisplay->meizu_sysfs_link_registered = false;
+          \t}
+          \tif (display->meizu_sysfs_group_created) {
+          \t\tdevm_remove_action_nowarn(&pdev->dev, dsi_display_meizu_remove_attr_group, &pdev->dev);
+          \t\tdsi_display_meizu_remove_attr_group(&pdev->dev);
+          \t\tdisplay->meizu_sysfs_group_created = false;
+          \t}
+          """,
+              "",
+              "disp-remove",
+          )
+          replace_exact(
+              disp_c,
+              "\tif (dsi_panel_is_m2391(display->panel)) display_set_power_status(1);\n",
+              "",
+              "disp-pwr-status-1",
+          )
+
+          disp_h = "qcom/opensource/display-drivers/msm/dsi/dsi_display.h"
+          replace_exact(
+              disp_h,
+              "\tstruct kobject *meizu_sysfs_kobj;\n"
+              "\tint meizu_aod_light_mode;\n"
+              "\tbool meizu_aod_requested;\n"
+              "\tbool meizu_bark_registered;\n"
+              "\tbool meizu_sysfs_group_created;\n"
+              "\tbool meizu_sysfs_link_registered;\n",
+              "",
+              "disp-h-fields",
+          )
+          replace_exact(
+              disp_h,
+              "/* Private interfaces for M2391 display control. */\n"
+              "struct dsi_display *get_main_display(void);\n"
+              "struct dsi_display *get_sec_display(void);\n"
+              "void display_get_power_status(uint32_t *status);\n"
+              "void display_set_power_status(uint32_t enabled);\n",
+              "",
+              "disp-h-protos",
+          )
+
+          panel_c = "qcom/opensource/display-drivers/msm/dsi/dsi_panel.c"
+          replace_exact(panel_c, '#include "dsi_meizu.h"\n', "", "panel-inc")
+          replace_span(
+              panel_c,
+              "static bool dsi_panel_is_m2381(struct dsi_panel *panel)\n",
+              "\tmutex_unlock(&panel->panel_lock);\n\treturn rc;\n}\n",
+              "",
+              "panel-helpers",
+          )
+          replace_exact(
+              panel_c,
+              """\tif (dsi_panel_is_m2391(panel))
+          \t\trc = dsi_panel_meizu_dispatch_brightness(panel, bl_lvl,
+          \t\t\tpanel->meizu_aod_active, &panel->meizu_last_aod_command);
+          \telse
+          \t\trc = mipi_dsi_dcs_set_display_brightness(dsi, bl_lvl);""",
+              "\trc = mipi_dsi_dcs_set_display_brightness(dsi, bl_lvl);",
+              "panel-bl",
+          )
+          replace_exact(
+              panel_c,
+              "\tif (dsi_panel_is_m2391(panel) && set->cmds)\n"
+              "\t\tdsi_meizu_capture_pps(panel, set->cmds);\n"
+              "\tif (dsi_panel_is_m2391(panel) && set->cmds && dsi_meizu_log_enabled(BIT(4)))\n"
+              "\t\tdsi_meizu_log_command(set->cmds);\n",
+              "",
+              "panel-pps-log",
+          )
+          replace_exact(
+              panel_c,
+              """\tif (dsi_panel_is_m2391(panel)) {
+          \t\t/* Stock .text 0x176ce4: NOR2AOD replaces generic LP1. */
+          \t\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_NOR2AOD);
+          \t\tif (!rc)
+          \t\t\tpanel->meizu_aod_active = true;
+          \t\tpanel->meizu_last_aod_command = -1;
+          \t\tif (rc)
+          \t\t\tDSI_ERR("Meizu NOR2AOD failed: %d\\n", rc);
+          \t\tgoto exit;
+          \t}
+          """,
+              "",
+              "panel-lp1",
+          )
+          replace_exact(
+              panel_c,
+              """\tif (dsi_panel_is_m2391(panel)) {
+          \t\t/* Stock .text 0x176f8c..0x176fcc, including error order. */
+          \t\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_AOD2NOR);
+          \t\tif (!rc)
+          \t\t\tpanel->meizu_aod_active = false;
+          \t\telse
+          \t\t\tDSI_ERR("Meizu AOD2NOR failed: %d\\n", rc);
+          \t\tpanel->meizu_last_aod_command = -1;
+          \t\tif (!dsi_panel_is_m2381(panel)) {
+          \t\t\trc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_OPTIMIZE);
+          \t\t\tif (rc)
+          \t\t\t\tDSI_ERR("Meizu optimize command failed: %d\\n", rc);
+          \t\t}
+          \t\tdsi_panel_meizu_recover_brightness(panel);
+          \t\tgoto exit;
+          \t}
+          """,
+              "",
+              "panel-nolp",
+          )
+          # Both identical adfr calls in panel_c
+          p_txt = (mod / panel_c).read_text(encoding="utf-8")
+          adfr_snip = "\tif (!rc && dsi_panel_is_m2391(panel))\n\t\tdsi_panel_meizu_set_adfr(panel, panel->meizu_adfr_fps, true);\n"
+          assert p_txt.count(adfr_snip) == 2, f"Expected 2 adfr snippets, got {p_txt.count(adfr_snip)}"
+          p_txt = p_txt.replace(adfr_snip, "")
+          (mod / panel_c).write_text(p_txt, encoding="utf-8")
+
+          replace_exact(
+              panel_c,
+              """\tif (dsi_panel_is_m2391(panel)) {
+          \t\tpanel->meizu_aod_active = false;
+          \t\tdsi_panel_meizu_recover_brightness(panel);
+          \t}
+          """,
+              "",
+              "panel-recover-bl",
+          )
+          replace_exact(
+              panel_c,
+              "\tif (dsi_panel_is_m2391(panel)) display_set_power_status(0);\n",
+              "",
+              "panel-pwr-0",
+          )
+
+          panel_h = "qcom/opensource/display-drivers/msm/dsi/dsi_panel.h"
+          replace_exact(
+              panel_h,
+              "\t/* M2391 panel state. */\n"
+              "\tbool meizu_aod_active;\n"
+              "\tint meizu_last_aod_command;\n"
+              "\tu32 meizu_adfr_fps;\n"
+              "\tbool meizu_adfr_auto;\n",
+              "",
+              "panel-h-fields",
+          )
+          replace_exact(
+              panel_h,
+              """/* Caller supplies a live panel and handles locking, LP mode and AOD dispatch. */
+          int dsi_panel_meizu_set_brightness(struct dsi_panel *panel, u16 brightness);
+          int dsi_panel_meizu_dispatch_brightness(struct dsi_panel *panel, u32 brightness,
+          \t\tbool aod_active, int *last_aod_command);
+          int dsi_panel_meizu_set_adfr(struct dsi_panel *panel, u32 request, bool force);
+          int dsi_panel_meizu_set_aod(struct dsi_panel *panel, bool active);
+          bool dsi_panel_is_m2391(struct dsi_panel *panel);
+          int dsi_panel_meizu_set_aod_light(struct dsi_panel *panel, int mode,
+          \t\tint *current_mode);
+          """,
+              "",
+              "panel-h-protos",
+          )
+
+          sde_conn = "qcom/opensource/display-drivers/msm/sde/sde_connector.c"
+          replace_exact(sde_conn, '#include "dsi_meizu.h"\n', "", "sde-conn-inc")
+          replace_exact(
+              sde_conn,
+              "\t/* Block factory ESD rearm before cancelling work or freeing connector. */\n"
+              "\tdsi_meizu_connector_remove(connector);\n",
+              "",
+              "sde-conn-rm",
+          )
+
+          # ------------------------------------------------------------------
+          # 3. Clean camera-kernel hooks
+          # ------------------------------------------------------------------
+          cam_kb = "qcom/opensource/camera-kernel/Kbuild"
+          for obj_line in [
+              "\tdrivers/cam_sensor_module/cam_actuator/cam_actuator_meizu.o \\\n",
+              "\tdrivers/cam_sensor_module/cam_eeprom/cam_eeprom_meizu.o \\\n",
+              "\tdrivers/cam_sensor_module/cam_eeprom/cam_eeprom_meizu_tables.o \\\n",
+              "\tdrivers/cam_sensor_module/cam_ois/cam_ois_meizu.o \\\n",
+              "\tdrivers/cam_sensor_module/cam_flash/cam_flash_meizu_sy7808.o \\\n",
+              "\tdrivers/cam_sensor_module/cam_flash/cam_flash_meizu_provider.o \\\n",
+              "\tdrivers/cam_sensor_module/cam_flash/cam_flash_meizu.o \\\n",
+          ]:
+              replace_exact(cam_kb, obj_line, "", f"cam-kbuild-{obj_line.strip()}")
+
+          cam_base = "qcom/opensource/camera-kernel/drivers/cam_sensor_module"
+          act_core = f"{cam_base}/cam_actuator/cam_actuator_core.c"
+          replace_span(
+              act_core,
+              "/*\n * Read the AF position with byte addresses and word data.",
+              "int meizu_set_aux2af_pos(struct cam_actuator_ctrl_t *ctrl, uint32_t position)\n{\n\treturn meizu_set_af_pos(ctrl, position);\n}\n",
+              "",
+              "act-core-pos",
+          )
+          replace_exact(
+              act_core,
+              """/* Stock .text 0x14f39c calls these same power helpers without state edits. */
+          int meizu_actuator_enable(struct cam_actuator_ctrl_t *ctrl, int enable)
+          {
+          \tint rc = enable ? cam_actuator_power_up(ctrl) :
+          \t\tcam_actuator_power_down(ctrl);
+
+          \tif (rc < 0)
+          \t\tCAM_ERR(CAM_ACTUATOR, "Meizu actuator power operation failed: %d", rc);
+          \treturn rc;
+          }
+          """,
+              "",
+              "act-core-enable",
+          )
+
+          act_dev = f"{cam_base}/cam_actuator/cam_actuator_dev.c"
+          replace_exact(act_dev, '#include "cam_actuator_meizu.h"\n', "", "act-dev-inc")
+          replace_exact(
+              act_dev,
+              """\trc = cam_actuator_meizu_sysfs_init(a_ctrl);
+          \tif (rc)
+          \t\tCAM_WARN(CAM_ACTUATOR, "Meizu AF sysfs unavailable rc %d", rc);
+          \trc = 0;
+          """,
+              "",
+              "act-dev-init",
+          )
+          replace_exact(act_dev, "\tcam_actuator_meizu_sysfs_remove(a_ctrl);\n", "", "act-dev-rm")
+
+          act_h = f"{cam_base}/cam_actuator/cam_actuator_dev.h"
+          replace_exact(
+              act_h,
+              "\tu16 meizu_requested_position;\n"
+              "\tint meizu_enable_status;\n"
+              "\tbool meizu_sysfs_ready;\n",
+              "",
+              "act-h-fields",
+          )
+
+          eep_core = f"{cam_base}/cam_eeprom/cam_eeprom_core.c"
+          replace_exact(eep_core, '#include "cam_eeprom_meizu.h"\n', "", "eep-core-inc")
+          replace_exact(
+              eep_core,
+              """\t\trc = cam_eeprom_meizu_read_map(e_ctrl, &emap[j], memptr);
+          \t\tif (rc < 0)
+          \t\t\treturn rc;
+          \t\tif (rc > 0) {
+          \t\t\tmemptr += emap[j].mem.valid_size;
+          \t\t\trc = 0;
+          \t\t\tcontinue;
+          \t\t}
+          """,
+              "",
+              "eep-core-read",
+          )
+          replace_exact(eep_core, "\tcam_eeprom_meizu_cache_otp(e_ctrl);\n", "", "eep-core-otp")
+          replace_exact(
+              eep_core,
+              "\tcase 0x202: /* Original M2391 calibration partition write ABI. */\n"
+              "\t\trc = cam_eeprom_meizu_write_partition(e_ctrl, cmd->handle);\n"
+              "\t\tbreak;\n",
+              "",
+              "eep-core-0x202",
+          )
+
+          eep_dev = f"{cam_base}/cam_eeprom/cam_eeprom_dev.c"
+          replace_exact(eep_dev, '#include "cam_eeprom_meizu.h"\n', "", "eep-dev-inc")
+          replace_exact(
+              eep_dev,
+              '\tif (cam_eeprom_meizu_sysfs_init(e_ctrl))\n'
+              '\t\tCAM_ERR(CAM_EEPROM, "Failed to create M2391 EEPROM diagnostics");\n',
+              "",
+              "eep-dev-init",
+          )
+          replace_exact(eep_dev, "\tcam_eeprom_meizu_sysfs_remove(e_ctrl);\n", "", "eep-dev-rm")
+
+          eep_h = f"{cam_base}/cam_eeprom/cam_eeprom_dev.h"
+          replace_exact(
+              eep_h,
+              "\tu8 *meizu_otp_data;\n"
+              "\tsize_t meizu_otp_size;\n"
+              "\tbool meizu_sysfs_ready;\n",
+              "",
+              "eep-h-fields",
+          )
+
+          fl_core = f"{cam_base}/cam_flash/cam_flash_core.c"
+          replace_exact(fl_core, '#include "cam_flash_meizu.h"\n', "", "fl-core-inc")
+          replace_exact(
+              fl_core,
+              "\tif (cam_flash_meizu_matches(flash_ctrl))\n"
+              "\t\treturn cam_flash_meizu_ops(flash_ctrl, flash_data, op);\n",
+              "",
+              "fl-core-ops",
+          )
+          replace_exact(
+              fl_core,
+              "\tif (cam_flash_meizu_matches(flash_ctrl))\n"
+              "\t\treturn cam_flash_meizu_off(flash_ctrl);\n",
+              "",
+              "fl-core-off",
+          )
+          fl_txt = (mod / fl_core).read_text(encoding="utf-8")
+          fl_pwr = """\t\t\t\tif (cam_flash_meizu_matches(fctrl)) {
+          \t\t\t\t\tif (fctrl->flash_state == CAM_FLASH_STATE_START)
+          \t\t\t\t\t\treturn -EINVAL;
+          \t\t\t\t\trc = cam_flash_meizu_apply_power(fctrl, true);
+          \t\t\t\t\tif (rc) return rc;
+          \t\t\t\t}
+          """
+          assert fl_txt.count(fl_pwr) == 2, f"Expected 2 flash power snippets, got {fl_txt.count(fl_pwr)}"
+          fl_txt = fl_txt.replace(fl_pwr, "")
+          (mod / fl_core).write_text(fl_txt, encoding="utf-8")
+          replace_exact(
+              fl_core,
+              """\t\t\t\tif (cam_flash_meizu_matches(fctrl) &&
+          \t\t\t\t\tfctrl->flash_state == CAM_FLASH_STATE_START &&
+          \t\t\t\t\tflash_data->cmn_attr.is_settings_valid) {
+          \t\t\t\t\trc = cam_flash_meizu_apply_power(fctrl, false);
+          \t\t\t\t\tif (rc) return rc;
+          \t\t\t\t}
+          """,
+              "",
+              "fl-core-off-pwr",
+          )
+          replace_exact(
+              fl_core,
+              """\t\t\t\t/* The framework torch (setTorchMode) arrives as
+          \t\t\t\t * WIDGET, and stock cam_flash_apply_setting enables
+          \t\t\t\t * the Meizu flash power/init here as well; without it
+          \t\t\t\t * the SY7808 stays unpowered and every I2C access
+          \t\t\t\t * fails with -EINVAL.
+          \t\t\t\t */
+          \t\t\t\tif (cam_flash_meizu_matches(fctrl)) {
+          \t\t\t\t\trc = cam_flash_meizu_apply_power(fctrl, true);
+          \t\t\t\t\tif (rc) {
+          \t\t\t\t\t\tCAM_ERR(CAM_FLASH,
+          \t\t\t\t\t\t\t"Meizu torch power on failed: %d",
+          \t\t\t\t\t\t\trc);
+          \t\t\t\t\t\tgoto nrt_del_req;
+          \t\t\t\t\t}
+          \t\t\t\t}
+          """,
+              "",
+              "fl-core-widget-on",
+          )
+          replace_exact(
+              fl_core,
+              "\t\t\t\tif (cam_flash_meizu_matches(fctrl))\n"
+              "\t\t\t\t\tcam_flash_meizu_apply_power(fctrl, false);\n",
+              "",
+              "fl-core-widget-off",
+          )
+
+          fl_dev = f"{cam_base}/cam_flash/cam_flash_dev.c"
+          replace_exact(fl_dev, '#include "cam_flash_meizu.h"\n#include "cam_flash_meizu_provider.h"\n', "", "fl-dev-inc")
+          replace_exact(
+              fl_dev,
+              """static int cam_flash_meizu_power_ops(struct cam_flash_ctrl *fctrl, bool enable)
+          {
+          \tif (fctrl->is_regulator_enabled == enable)
+          \t\treturn 0;
+          \treturn cam_flash_meizu_prepare(fctrl, enable);
+          }
+          """,
+              "",
+              "fl-dev-pwrops-fn",
+          )
+          replace_exact(
+              fl_dev,
+              """\t\t/* Per-frame preflash commands need the SY7808 powered before I/O. */
+          \t\tif (cam_flash_meizu_matches(fctrl)) {
+          \t\t\trc = cam_flash_meizu_power_ops(fctrl, true);
+          \t\t\tif (rc)
+          \t\t\t\tgoto release_mutex;
+          \t\t}
+          """,
+              "",
+              "fl-dev-preflash-on",
+          )
+          replace_exact(
+              fl_dev,
+              "\t\tif (cam_flash_meizu_matches(fctrl))\n"
+              "\t\t\tcam_flash_meizu_power_ops(fctrl, false);\n",
+              "",
+              "fl-dev-preflash-off",
+          )
+          fl_dev_txt = (mod / fl_dev).read_text(encoding="utf-8")
+          unreg_line = "\tcam_flash_meizu_sysfs_unregister(fctrl);\n"
+          assert fl_dev_txt.count(unreg_line) == 2, f"Expected 2 flash unreg lines, got {fl_dev_txt.count(unreg_line)}"
+          fl_dev_txt = fl_dev_txt.replace(unreg_line, "")
+          (mod / fl_dev).write_text(fl_dev_txt, encoding="utf-8")
+          replace_exact(
+              fl_dev,
+              "\t\tfctrl->func_tbl.power_ops = cam_flash_meizu_matches(fctrl) ?\n"
+              "\t\t\tcam_flash_meizu_power_ops : NULL;\n",
+              "\t\tfctrl->func_tbl.power_ops = NULL;\n",
+              "fl-dev-ftbl",
+          )
+          replace_exact(
+              fl_dev,
+              """\trc = cam_flash_meizu_sysfs_register(fctrl);
+          \tif (rc) {
+          \t\tCAM_ERR(CAM_FLASH, "Meizu flash sysfs registration failed %d", rc);
+          \t\tcam_unregister_subdev(&fctrl->v4l2_dev_str);
+          \t\tgoto free_resource;
+          \t}
+          """,
+              "",
+              "fl-dev-sysfs-reg",
+          )
+          replace_exact(
+              fl_dev,
+              """/* Original M2391 platform shutdown stops the factory pattern and shuts all
+           * SY7808 providers down before attempting to release GPIO power. */
+          static void cam_flash_meizu_platform_shutdown(struct platform_device *pdev)
+          {
+          \tstruct cam_flash_ctrl *ctrl = platform_get_drvdata(pdev);
+          \tint i;
+
+          \tif (!cam_flash_meizu_matches(ctrl)) return;
+          \tcam_flash_meizu_sysfs_unregister(ctrl);
+          \tmutex_lock(&ctrl->flash_mutex);
+          \tfor (i = 0; i < 3; i++) cam_meizu_flash_provider_shutdown(i);
+          \tif (ctrl->is_regulator_enabled) cam_flash_meizu_prepare(ctrl, false);
+          \tmutex_unlock(&ctrl->flash_mutex);
+          }
+          """,
+              "",
+              "fl-dev-shutdown-fn",
+          )
+          replace_exact(fl_dev, "\t.shutdown = cam_flash_meizu_platform_shutdown,\n", "", "fl-dev-shutdown-hook")
+          replace_exact(
+              fl_dev,
+              """\t/* Providers must exist before binding the camera factory/HAL consumers. */
+          \trc = cam_meizu_flash_register();
+          \tif (rc) return rc;
+          \trc = platform_driver_register(&cam_flash_platform_driver);
+          \tif (rc) goto remove_meizu;
+          \trc = i2c_add_driver(&cam_flash_i2c_driver);
+          \tif (!rc) return 0;
+          \tplatform_driver_unregister(&cam_flash_platform_driver);
+          remove_meizu:
+          \tcam_meizu_flash_unregister();
+          \treturn rc;""",
+              """\trc = platform_driver_register(&cam_flash_platform_driver);
+          \tif (rc)
+          \t\treturn rc;
+          \trc = i2c_add_driver(&cam_flash_i2c_driver);
+          \tif (!rc)
+          \t\treturn 0;
+          \tplatform_driver_unregister(&cam_flash_platform_driver);
+          \treturn rc;""",
+              "fl-dev-init",
+          )
+          replace_exact(fl_dev, "\tcam_meizu_flash_unregister();\n", "", "fl-dev-exit")
+
+          fl_h = f"{cam_base}/cam_flash/cam_flash_dev.h"
+          replace_exact(fl_h, "struct cam_flash_meizu_context;\n", "", "fl-h-fwd")
+          replace_exact(fl_h, "\tstruct cam_flash_meizu_context      *meizu;\n", "", "fl-h-field")
+
+          ois_dev = f"{cam_base}/cam_ois/cam_ois_dev.c"
+          replace_exact(ois_dev, '#include "cam_ois_meizu.h"\n', "", "ois-dev-inc")
+          replace_exact(
+              ois_dev,
+              """\trc = cam_ois_meizu_sysfs_init(o_ctrl);
+          \tif (rc)
+          \t\tCAM_WARN(CAM_OIS, "Meizu OIS sysfs unavailable rc %d", rc);
+          \trc = 0;
+          """,
+              "",
+              "ois-dev-init",
+          )
+          replace_exact(ois_dev, "\tcam_ois_meizu_sysfs_remove(o_ctrl);\n", "", "ois-dev-rm")
+
+          ois_h = f"{cam_base}/cam_ois/cam_ois_dev.h"
+          replace_exact(
+              ois_h,
+              "\tint meizu_enable_status;\n"
+              "\tint meizu_cali_result;\n"
+              "\tint meizu_sanity_criterion;\n"
+              "\tint meizu_sanity_count;\n"
+              "\tint meizu_sanity_level;\n"
+              "\tu32 meizu_read_address;\n"
+              "\tenum camera_sensor_i2c_type meizu_read_width;\n"
+              "\tbool meizu_sysfs_ready;\n",
+              "",
+              "ois-h-fields",
+          )
+
+          # ------------------------------------------------------------------
+          # 4. Clean audio-kernel/asoc/kalama.c hooks
+          # ------------------------------------------------------------------
+          kal_c = "qcom/opensource/audio-kernel/asoc/kalama.c"
+          replace_exact(kal_c, '#include "kalama-meizu.inc"\n', "", "kal-inc")
+          replace_exact(
+              kal_c,
+              """\t{
+          \t\t.name = LPASS_BE_SEC_MI2S_RX,
+          \t\t.stream_name = LPASS_BE_SEC_MI2S_RX,
+          \t\t.playback_only = 1,
+          \t\t.ops = &cs35l45_be_ops,
+          \t\t.init = cs35l45_init,
+          \t\t.ignore_suspend = 1,
+          \t\t.ignore_pmdown_time = 1,
+          \t\tSND_SOC_DAILINK_REG(secondary_smartpa_aif),
+          \t},
+          \t{
+          \t\t.name = LPASS_BE_SEC_MI2S_TX,
+          \t\t.stream_name = LPASS_BE_SEC_MI2S_TX,
+          \t\t.capture_only = 1,
+          \t\t.ops = &cs35l45_be_ops,
+          \t\t.ignore_suspend = 1,
+          \t\tSND_SOC_DAILINK_REG(secondary_smartpa_aif),
+          \t},""",
+              """\t{
+          \t\t.name = LPASS_BE_SEC_MI2S_RX,
+          \t\t.stream_name = LPASS_BE_SEC_MI2S_RX,
+          \t\t.playback_only = 1,
+          \t\t.trigger = {SND_SOC_DPCM_TRIGGER_POST,
+          \t\t\tSND_SOC_DPCM_TRIGGER_POST},
+          \t\t.ops = &msm_common_be_ops,
+          \t\t.ignore_suspend = 1,
+          \t\t.ignore_pmdown_time = 1,
+          \t\tSND_SOC_DAILINK_REG(sec_mi2s_rx),
+          \t},
+          \t{
+          \t\t.name = LPASS_BE_SEC_MI2S_TX,
+          \t\t.stream_name = LPASS_BE_SEC_MI2S_TX,
+          \t\t.capture_only = 1,
+          \t\t.trigger = {SND_SOC_DPCM_TRIGGER_POST,
+          \t\t\tSND_SOC_DPCM_TRIGGER_POST},
+          \t\t.ops = &msm_common_be_ops,
+          \t\t.ignore_suspend = 1,
+          \t\tSND_SOC_DAILINK_REG(sec_mi2s_tx),
+          \t},""",
+              "kal-sec-mi2s",
+          )
+          replace_span(
+              kal_c,
+              "static struct snd_soc_dai_link meizu_stub_be_dai_links[] = {\n",
+              "\t\tSND_SOC_DAILINK_REG(auxpcm_tx_stub),\n\t},\n};\n",
+              "",
+              "kal-stub-links",
+          )
+          replace_exact(
+              kal_c,
+              "static int msm_snd_card_late_probe_body(struct snd_soc_card *card)",
+              "static int msm_snd_card_late_probe(struct snd_soc_card *card)",
+              "kal-late-probe-rename",
+          )
+          replace_exact(
+              kal_c,
+              """static int msm_snd_card_late_probe(struct snd_soc_card *card)
+          {
+          \tint ret;
+
+          \t/* Original init failure does not prevent the rest of card setup. */
+          \tif (!usbc_analog_detect_init(card))
+          \t\tusbc_analog_detect_start(card);
+          \tret = msm_snd_card_late_probe_body(card);
+          \tif (ret)
+          \t\tusbc_analog_detect_deinit(card);
+          \treturn ret;
+          }
+          """,
+              "",
+              "kal-late-probe-wrap",
+          )
+          replace_exact(
+              kal_c,
+              """\t\tcard->codec_conf = devm_kmemdup(dev, cs35l45_codec_conf,
+          \t\t\t\t\t       sizeof(cs35l45_codec_conf), GFP_KERNEL);
+          \t\tif (!card->codec_conf)
+          \t\t\treturn NULL;
+          \t\tcard->num_configs = ARRAY_SIZE(cs35l45_codec_conf);
+          """,
+              "",
+              "kal-codec-conf",
+          )
+          replace_exact(
+              kal_c,
+              """\t} else {
+          \t\tconst char *model;
+          \t\tstruct snd_soc_dai_link *links = msm_stub_be_dai_links;
+
+          \t\tcard = devm_kmemdup(dev, &snd_soc_card_stub_msm, sizeof(*card), GFP_KERNEL);
+          \t\tif (!card)
+          \t\t\treturn NULL;
+          \t\tif (!of_property_read_string(dev->of_node, "qcom,model", &model) &&
+          \t\t    !strcmp(model, "meizu-stub-snd-card"))
+          \t\t\tlinks = meizu_stub_be_dai_links;
+          \t\ttotal_links = ARRAY_SIZE(msm_stub_be_dai_links);
+          \t\tdailink = devm_kmemdup_array(dev, links, total_links, sizeof(*links), GFP_KERNEL);
+          \t\tif (!dailink)
+          \t\t\treturn NULL;
+          \t}
+
+          \tif (card) {
+          \t\tcard->owner = THIS_MODULE;
+          \t\tcard->dai_link = dailink;
+          \t\tcard->num_links = total_links;
+          \t\tif (!strcmp(match->data, "codec")) {
+          \t\t\tcard->late_probe = msm_snd_card_late_probe;
+          \t\t\tcard->remove = meizu_card_remove;
+          \t\t}
+          \t}""",
+              """\t} else {
+          \t\tstruct snd_soc_dai_link *links = msm_stub_be_dai_links;
+
+          \t\tcard = devm_kmemdup(dev, &snd_soc_card_stub_msm, sizeof(*card), GFP_KERNEL);
+          \t\tif (!card)
+          \t\t\treturn NULL;
+          \t\ttotal_links = ARRAY_SIZE(msm_stub_be_dai_links);
+          \t\tdailink = devm_kmemdup_array(dev, links, total_links, sizeof(*links), GFP_KERNEL);
+          \t\tif (!dailink)
+          \t\t\treturn NULL;
+          \t}
+
+          \tif (card) {
+          \t\tcard->owner = THIS_MODULE;
+          \t\tcard->dai_link = dailink;
+          \t\tcard->num_links = total_links;
+          \t\tif (!strcmp(match->data, "codec"))
+          \t\t\tcard->late_probe = msm_snd_card_late_probe;
+          \t}""",
+              "kal-card-stub",
+          )
+          kal_txt = (mod / kal_c).read_text(encoding="utf-8")
+          deinit_line = "\tusbc_analog_detect_deinit(card);\n"
+          assert kal_txt.count(deinit_line) == 2, f"Expected 2 usbc_analog_detect_deinit lines, got {kal_txt.count(deinit_line)}"
+          kal_txt = kal_txt.replace(deinit_line, "")
+          (mod / kal_c).write_text(kal_txt, encoding="utf-8")
+
+          # ------------------------------------------------------------------
+          # 5. Clean touch-drivers/Kbuild
+          # ------------------------------------------------------------------
+          touch_kb = "qcom/opensource/touch-drivers/Kbuild"
+          replace_exact(
+              touch_kb,
+              """\tgoodix_ts-$(CONFIG_TOUCHSCREEN_GOODIX_BRL_MEIZU) += goodix_berlin_driver/goodix_meizu.o
+          \tifeq ($(CONFIG_TOUCHSCREEN_GOODIX_BRL_MEIZU),y)
+          \t\tccflags-y += -DCONFIG_TOUCHSCREEN_GOODIX_BRL_MEIZU=1
+          \t\t# Register the suspend/IRQ gesture hooks and keep the IC powered in sleep.
+          \t\tccflags-y += -DGOODIX_SUSPEND_GESTURE_ENABLE
+          \tendif
+          """,
+              "",
+              "touch-kbuild-meizu",
+          )
+
+          # Verify zero remaining broken includes
+          chk = subprocess.run(
+              [
+                  "git", "-C", str(mod), "grep", "-nE",
+                  r"meizu_sys\.h|dsi_meizu\.h|cam_.*_meizu.*\.h|kalama-meizu\.inc|goodix_meizu\.h",
+                  "--", "qcom/opensource/display-drivers", "qcom/opensource/camera-kernel",
+                  "qcom/opensource/audio-kernel", "qcom/opensource/touch-drivers",
+              ],
+              text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+          )
+          if chk.returncode == 0 and chk.stdout.strip():
+              raise RuntimeError(f"Residual removed includes found:\n{chk.stdout}")
+          print("[OK] Zero residual non-socrates header includes across display/camera/audio/touch")
+
+          # ------------------------------------------------------------------
+          # 6. Port Redmi K60 Pro (socrates) 5.15 qti_battery_charger.c -> Linux 6.18
+          # ------------------------------------------------------------------
+          bc = src515
+
+          def bc_replace(old: str, new: str, label: str = ""):
+              nonlocal bc
+              if old not in bc:
+                  raise RuntimeError(f"qti_battery_charger anchor not found ({label}):\n{old[:240]}")
+              cnt = bc.count(old)
+              if cnt != 1:
+                  raise RuntimeError(f"qti_battery_charger anchor matched {cnt} times ({label})")
+              bc = bc.replace(old, new, 1)
+
+          # 6.1 Headers
+          bc_replace(
+              "#include <linux/platform_device.h>\n",
+              "#include <linux/auxiliary_bus.h>\n"
+              "#include <linux/soc/qcom/pdr.h>\n"
+              "#include <linux/spinlock.h>\n"
+              "#include <drm/drm_panel.h>\n",
+              "bc-headers",
+          )
+
+          # 6.2 struct battery_chg_dev: spinlock + notify_wq instead of sleeping rw_semaphore
+          bc_replace(
+              "\tstruct rw_semaphore\t\tstate_sem;\n",
+              "\tspinlock_t\t\t\tstate_lock;\n"
+              "\tstruct workqueue_struct\t\t*notify_wq;\n",
+              "bc-struct-lock",
+          )
+
+          # 6.3 battery_chg_fw_write & battery_chg_write: spin_lock_irqsave + pmic_glink_send + SERVREG
+          bc_replace(
+              """static int battery_chg_fw_write(struct battery_chg_dev *bcdev, void *data,
+          \t\t\t\tint len)
+          {
+          \tint rc;
+
+          \tdown_read(&bcdev->state_sem);
+          \tif (atomic_read(&bcdev->state) == PMIC_GLINK_STATE_DOWN) {
+          \t\tpr_debug("glink state is down\\n");
+          \t\tup_read(&bcdev->state_sem);
+          \t\treturn -ENOTCONN;
+          \t}
+          \tup_read(&bcdev->state_sem);
+
+          \treinit_completion(&bcdev->fw_buf_ack);
+          \trc = pmic_glink_write(bcdev->client, data, len);""",
+              """static int battery_chg_fw_write(struct battery_chg_dev *bcdev, void *data,
+          \t\t\t\tint len)
+          {
+          \tunsigned long flags;
+          \tint rc;
+
+          \tspin_lock_irqsave(&bcdev->state_lock, flags);
+          \tif (atomic_read(&bcdev->state) != SERVREG_SERVICE_STATE_UP) {
+          \t\tpr_debug("glink state is down\\n");
+          \t\tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+          \t\treturn -ENOTCONN;
+          \t}
+          \tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+
+          \treinit_completion(&bcdev->fw_buf_ack);
+          \trc = pmic_glink_send(bcdev->client, data, len);""",
+              "bc-fw-write",
+          )
+          bc_replace(
+              """static int battery_chg_write(struct battery_chg_dev *bcdev, void *data,
+          \t\t\t\tint len)
+          {
+          \tint rc;
+
+          \t/*
+          \t * When the subsystem goes down, it's better to return the last
+          \t * known values until it comes back up. Hence, return 0 so that
+          \t * pmic_glink_write() is not attempted until pmic glink is up.
+          \t */
+          \tdown_read(&bcdev->state_sem);
+          \tif (atomic_read(&bcdev->state) == PMIC_GLINK_STATE_DOWN) {
+          \t\tpr_debug("glink state is down\\n");
+          \t\tup_read(&bcdev->state_sem);
+          \t\treturn 0;
+          \t}
+          \tup_read(&bcdev->state_sem);
+
+          \tif (bcdev->debug_battery_detected && bcdev->block_tx) {
+          \t\treturn 0;
+          \t}
+
+          \tmutex_lock(&bcdev->rw_lock);
+          \treinit_completion(&bcdev->ack);
+          \tbcdev->error_prop = false;
+          \trc = pmic_glink_write(bcdev->client, data, len);""",
+              """static int battery_chg_write(struct battery_chg_dev *bcdev, void *data,
+          \t\t\t\tint len)
+          {
+          \tunsigned long flags;
+          \tint rc;
+
+          \t/*
+          \t * When the subsystem goes down, it's better to return the last
+          \t * known values until it comes back up. Hence, return 0 so that
+          \t * pmic_glink_send() is not attempted until pmic glink is up.
+          \t */
+          \tspin_lock_irqsave(&bcdev->state_lock, flags);
+          \tif (atomic_read(&bcdev->state) != SERVREG_SERVICE_STATE_UP) {
+          \t\tpr_debug("glink state is down\\n");
+          \t\tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+          \t\treturn 0;
+          \t}
+          \tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+
+          \tif (bcdev->debug_battery_detected && bcdev->block_tx) {
+          \t\treturn 0;
+          \t}
+
+          \tmutex_lock(&bcdev->rw_lock);
+          \treinit_completion(&bcdev->ack);
+          \tbcdev->error_prop = false;
+          \trc = pmic_glink_send(bcdev->client, data, len);""",
+              "bc-write",
+          )
+
+          # 6.4 battery_chg_state_cb (atomic context safe under pmic_glink client_lock)
+          bc_replace(
+              """static void battery_chg_state_cb(void *priv, enum pmic_glink_state state)
+          {
+          \tstruct battery_chg_dev *bcdev = priv;
+
+          \tpr_debug("state: %d\\n", state);
+
+          \tdown_write(&bcdev->state_sem);
+          \tif (!bcdev->initialized) {
+          \t\tpr_warn("Driver not initialized, pmic_glink state %d\\n", state);
+          \t\tup_write(&bcdev->state_sem);
+          \t\treturn;
+          \t}
+          \tatomic_set(&bcdev->state, state);
+          \tup_write(&bcdev->state_sem);
+
+          \tif (state == PMIC_GLINK_STATE_UP)
+          \t\tschedule_work(&bcdev->subsys_up_work);
+          \telse if (state == PMIC_GLINK_STATE_DOWN)
+          \t\tbcdev->notify_en = false;
+          }""",
+              """static void battery_chg_state_cb(void *priv, int state)
+          {
+          \tstruct battery_chg_dev *bcdev = priv;
+          \tunsigned long flags;
+
+          \tpr_debug("state: %d\\n", state);
+
+          \tspin_lock_irqsave(&bcdev->state_lock, flags);
+          \tif (!bcdev->initialized) {
+          \t\tpr_warn("Driver not initialized, pmic_glink state %d\\n", state);
+          \t\tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+          \t\treturn;
+          \t}
+          \tatomic_set(&bcdev->state, state);
+          \tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+
+          \tif (state == SERVREG_SERVICE_STATE_UP)
+          \t\tschedule_work(&bcdev->subsys_up_work);
+          \telse if (state == SERVREG_SERVICE_STATE_DOWN)
+          \t\tbcdev->notify_en = false;
+          }""",
+              "bc-state-cb",
+          )
+
+          # 6.5 battery_chg_callback: Linux 6.18 signature (const void *data, size_t len, void *priv)
+          # + offload BC_NOTIFY_IND to ordered notify_wq to avoid sleeping in atomic rpmsg callback
+          bc_replace(
+              """static int battery_chg_callback(void *priv, void *data, size_t len)
+          {
+          \tstruct pmic_glink_hdr *hdr = data;
+          \tstruct battery_chg_dev *bcdev = priv;
+
+          \tpr_debug("owner: %u type: %u opcode: %#x len: %zu\\n", hdr->owner,
+          \t\thdr->type, hdr->opcode, len);
+
+          \tdown_read(&bcdev->state_sem);
+          \tif (!bcdev->initialized) {
+          \t\tpr_debug("Driver initialization failed: Dropping glink callback message: state %d\\n",
+          \t\t\t bcdev->state);
+          \t\tup_read(&bcdev->state_sem);
+          \t\treturn 0;
+          \t}
+          \tup_read(&bcdev->state_sem);
+
+          \tif (hdr->opcode == BC_NOTIFY_IND)
+          \t\thandle_notification(bcdev, data, len);
+          \telse
+          \t\thandle_message(bcdev, data, len);
+
+          \treturn 0;
+          }""",
+              """struct battery_chg_notify_work {
+          \tstruct work_struct work;
+          \tstruct battery_chg_dev *bcdev;
+          \tsize_t len;
+          \tu8 data[];
+          };
+
+          static void battery_chg_notify_work_fn(struct work_struct *work)
+          {
+          \tstruct battery_chg_notify_work *nwork =
+          \t\tcontainer_of(work, struct battery_chg_notify_work, work);
+
+          \thandle_notification(nwork->bcdev, nwork->data, nwork->len);
+          \tkfree(nwork);
+          }
+
+          static void battery_chg_callback(const void *data, size_t len, void *priv)
+          {
+          \tconst struct pmic_glink_hdr *hdr = data;
+          \tstruct battery_chg_dev *bcdev = priv;
+          \tunsigned long flags;
+
+          \tif (len < sizeof(*hdr))
+          \t\treturn;
+
+          \tpr_debug("owner: %u type: %u opcode: %#x len: %zu\\n",
+          \t\tle32_to_cpu(hdr->owner), le32_to_cpu(hdr->type),
+          \t\tle32_to_cpu(hdr->opcode), len);
+
+          \tspin_lock_irqsave(&bcdev->state_lock, flags);
+          \tif (!bcdev->initialized) {
+          \t\tpr_debug("Driver initialization failed: Dropping glink callback message: state %d\\n",
+          \t\t\t atomic_read(&bcdev->state));
+          \t\tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+          \t\treturn;
+          \t}
+          \tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+
+          \tif (le32_to_cpu(hdr->opcode) == BC_NOTIFY_IND) {
+          \t\tstruct battery_chg_notify_work *nwork;
+
+          \t\tnwork = kmalloc(struct_size(nwork, data, len), GFP_ATOMIC);
+          \t\tif (!nwork)
+          \t\t\treturn;
+          \t\tINIT_WORK(&nwork->work, battery_chg_notify_work_fn);
+          \t\tnwork->bcdev = bcdev;
+          \t\tnwork->len = len;
+          \t\tmemcpy(nwork->data, data, len);
+          \t\tif (!queue_work(bcdev->notify_wq, &nwork->work))
+          \t\t\tkfree(nwork);
+          \t} else {
+          \t\thandle_message(bcdev, (void *)data, len);
+          \t}
+          }""",
+              "bc-callback",
+          )
+
+          # 6.6 usb_psy_desc: Linux 6.12+ u32 usb_types bitmask
+          bc_replace(
+              """static enum power_supply_usb_type usb_psy_supported_types[] = {
+          \tPOWER_SUPPLY_USB_TYPE_UNKNOWN,
+          \tPOWER_SUPPLY_USB_TYPE_SDP,
+          \tPOWER_SUPPLY_USB_TYPE_DCP,
+          \tPOWER_SUPPLY_USB_TYPE_CDP,
+          \tPOWER_SUPPLY_USB_TYPE_ACA,
+          \tPOWER_SUPPLY_USB_TYPE_C,
+          \tPOWER_SUPPLY_USB_TYPE_PD,
+          \tPOWER_SUPPLY_USB_TYPE_PD_DRP,
+          \tPOWER_SUPPLY_USB_TYPE_PD_PPS,
+          \tPOWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID,
+          };
+
+          static struct power_supply_desc usb_psy_desc = {
+          \t.name\t\t\t= "usb",
+          \t.type\t\t\t= POWER_SUPPLY_TYPE_USB,
+          \t.properties\t\t= usb_props,
+          \t.num_properties\t\t= ARRAY_SIZE(usb_props),
+          \t.get_property\t\t= usb_psy_get_prop,
+          \t.set_property\t\t= usb_psy_set_prop,
+          \t.usb_types\t\t= usb_psy_supported_types,
+          \t.num_usb_types\t\t= ARRAY_SIZE(usb_psy_supported_types),
+          \t.property_is_writeable\t= usb_psy_prop_is_writeable,
+          };""",
+              """static struct power_supply_desc usb_psy_desc = {
+          \t.name\t\t\t= "usb",
+          \t.type\t\t\t= POWER_SUPPLY_TYPE_USB,
+          \t.properties\t\t= usb_props,
+          \t.num_properties\t\t= ARRAY_SIZE(usb_props),
+          \t.get_property\t\t= usb_psy_get_prop,
+          \t.set_property\t\t= usb_psy_set_prop,
+          \t.usb_types\t\t= BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) |
+          \t\t\t\t  BIT(POWER_SUPPLY_USB_TYPE_SDP) |
+          \t\t\t\t  BIT(POWER_SUPPLY_USB_TYPE_DCP) |
+          \t\t\t\t  BIT(POWER_SUPPLY_USB_TYPE_CDP) |
+          \t\t\t\t  BIT(POWER_SUPPLY_USB_TYPE_ACA) |
+          \t\t\t\t  BIT(POWER_SUPPLY_USB_TYPE_C) |
+          \t\t\t\t  BIT(POWER_SUPPLY_USB_TYPE_PD) |
+          \t\t\t\t  BIT(POWER_SUPPLY_USB_TYPE_PD_DRP) |
+          \t\t\t\t  BIT(POWER_SUPPLY_USB_TYPE_PD_PPS) |
+          \t\t\t\t  BIT(POWER_SUPPLY_USB_TYPE_APPLE_BRICK_ID),
+          \t.property_is_writeable\t= usb_psy_prop_is_writeable,
+          };""",
+              "bc-usb-types",
+          )
+
+          # 6.7 thermal_zone_device_priv + const ops + thermal_tripless_zone_device_register
+          bc_replace("\tpsy = tzd->devdata;\n", "\tpsy = thermal_zone_device_priv(tzd);\n", "bc-tzd-priv")
+          bc_replace(
+              "static struct thermal_zone_device_ops psy_tzd_ops = {",
+              "static const struct thermal_zone_device_ops psy_tzd_ops = {",
+              "bc-tzd-ops-const",
+          )
+          bc_replace(
+              """\tpsy = bcdev->psy_list[PSY_TYPE_BATTERY].psy;
+          \tpsy->tzd = thermal_zone_device_register(psy->desc->name,
+          \t\t\t\t\t0, 0, psy, &psy_tzd_ops, NULL, 0, 0);""",
+              """\tpsy = bcdev->psy_list[PSY_TYPE_BATTERY].psy;
+          \tpsy->tzd = thermal_tripless_zone_device_register(psy->desc->name,
+          \t\t\t\t\tpsy, &psy_tzd_ops, NULL);""",
+              "bc-tzd-register",
+          )
+
+          # 6.8 const struct class * / const struct class_attribute * for all class_attribute callbacks
+          bc = re.sub(r"\b(?<!const )struct class \*", "const struct class *", bc)
+          bc = re.sub(r"\b(?<!const )struct class_attribute \*", "const struct class_attribute *", bc)
+
+          # 6.9 Fix of_parse_phandle node leak in battery_chg_register_panel_notifier
+          bc_replace(
+              """\tfor (i = 0; i < count; i++) {
+          \t\tpnode = of_parse_phandle(pnode, "panel", i);
+          \t\tif (!pnode) {
+          \t\t\tpr_err("%s ERROR: Cannot fine panel of node!", __func__);
+          \t\t\treturn 0;
+          \t\t}
+
+          \t\tpanel = of_drm_find_panel(pnode);
+          \t\tof_node_put(pnode);
+          \t\tif (!IS_ERR(panel)) {
+          \t\t\tactive_panel = panel;
+          \t\t\tbreak;
+          \t\t}
+          \t}""",
+              """\tfor (i = 0; i < count; i++) {
+          \t\tstruct device_node *panel_node = of_parse_phandle(pnode, "panel", i);
+
+          \t\tif (!panel_node) {
+          \t\t\tpr_err("%s ERROR: Cannot find panel of node!", __func__);
+          \t\t\tof_node_put(pnode);
+          \t\t\treturn 0;
+          \t\t}
+
+          \t\tpanel = of_drm_find_panel(panel_node);
+          \t\tof_node_put(panel_node);
+          \t\tif (!IS_ERR(panel)) {
+          \t\t\tactive_panel = panel;
+          \t\t\tbreak;
+          \t\t}
+          \t}
+          \tof_node_put(pnode);""",
+              "bc-panel-of-node",
+          )
+
+          # 6.10 add_xiaomi_uevent: const struct device * + dev_get_drvdata(dev)
+          bc_replace(
+              """static int add_xiaomi_uevent(struct device *dev, struct kobj_uevent_env *env)
+          {
+          \tstruct platform_device *pdev = container_of(dev, struct platform_device, dev);
+          \tstruct battery_chg_dev *bcdev = platform_get_drvdata(pdev);""",
+              """static int add_xiaomi_uevent(const struct device *dev, struct kobj_uevent_env *env)
+          {
+          \tstruct battery_chg_dev *bcdev = dev_get_drvdata(dev);""",
+              "bc-uevent-sig",
+          )
+          bc_replace(
+              "static struct device_type dev_type_xiaomi_uevent = {",
+              "static const struct device_type dev_type_xiaomi_uevent = {",
+              "bc-uevent-const",
+          )
+
+          # 6.11 battery_chg_probe / battery_chg_remove / auxiliary_driver binding pmic_glink.power-supply
+          bc_replace(
+              """static int battery_chg_probe(struct platform_device *pdev)
+          {
+          \tstruct battery_chg_dev *bcdev;
+          \tstruct device *dev = &pdev->dev;
+          \tstruct pmic_glink_client_data client_data = { };
+          \tstruct thermal_cooling_device *tcd;
+          \tstruct psy_state *pst;
+          \tint rc, i;""",
+              """static int battery_chg_probe(struct auxiliary_device *pdev,
+          \t\t\t     const struct auxiliary_device_id *id)
+          {
+          \tstruct battery_chg_dev *bcdev;
+          \tstruct device *dev = &pdev->dev;
+          \tstruct thermal_cooling_device *tcd;
+          \tstruct psy_state *pst;
+          \tunsigned long flags;
+          \tint rc, i;""",
+              "bc-probe-head",
+          )
+          bc_replace(
+              """\tmutex_init(&bcdev->rw_lock);
+          \tinit_rwsem(&bcdev->state_sem);
+          \tinit_completion(&bcdev->ack);""",
+              """\tmutex_init(&bcdev->rw_lock);
+          \tspin_lock_init(&bcdev->state_lock);
+          \tatomic_set(&bcdev->state, SERVREG_SERVICE_STATE_DOWN);
+          \tbcdev->notify_wq = alloc_ordered_workqueue("qti_bc_notify", 0);
+          \tif (!bcdev->notify_wq)
+          \t\treturn -ENOMEM;
+          \tinit_completion(&bcdev->ack);""",
+              "bc-probe-init-locks",
+          )
+          bc_replace(
+              """\trc = battery_chg_register_panel_notifier(bcdev);
+          \tif (rc < 0)
+          \t\treturn rc;
+
+          \tclient_data.id = MSG_OWNER_BC;
+          \tclient_data.name = "battery_charger";
+          \tclient_data.msg_cb = battery_chg_callback;
+          \tclient_data.priv = bcdev;
+          \tclient_data.state_cb = battery_chg_state_cb;
+
+          \tbcdev->client = pmic_glink_register_client(dev, &client_data);
+          \tif (IS_ERR(bcdev->client)) {
+          \t\trc = PTR_ERR(bcdev->client);
+          \t\tif (rc != -EPROBE_DEFER)
+          \t\t\tdev_err(dev, "Error in registering with pmic_glink %d\\n",
+          \t\t\t\trc);
+          \t\tgoto reg_error;
+          \t}
+
+          \tdown_write(&bcdev->state_sem);
+          \tatomic_set(&bcdev->state, PMIC_GLINK_STATE_UP);
+          \t/*
+          \t * This should be initialized here so that battery_chg_callback
+          \t * can run successfully when battery_chg_parse_dt() starts
+          \t * reading BATT_CHG_CTRL_LIM_MAX parameter and waits for a response.
+          \t */
+          \tbcdev->initialized = true;
+          \tup_write(&bcdev->state_sem);""",
+              """\trc = battery_chg_register_panel_notifier(bcdev);
+          \tif (rc < 0) {
+          \t\tdestroy_workqueue(bcdev->notify_wq);
+          \t\treturn rc;
+          \t}
+
+          \tbcdev->client = devm_pmic_glink_client_alloc(dev, MSG_OWNER_BC,
+          \t\t\t\t\t\t     battery_chg_callback,
+          \t\t\t\t\t\t     battery_chg_state_cb,
+          \t\t\t\t\t\t     bcdev);
+          \tif (IS_ERR(bcdev->client)) {
+          \t\trc = PTR_ERR(bcdev->client);
+          \t\tif (rc != -EPROBE_DEFER)
+          \t\t\tdev_err(dev, "Error in allocating pmic_glink client %d\\n",
+          \t\t\t\trc);
+          \t\tgoto reg_error;
+          \t}""",
+              "bc-probe-glink-alloc",
+          )
+          bc_replace(
+              "\tplatform_set_drvdata(pdev, bcdev);\n",
+              "\tdev_set_drvdata(dev, bcdev);\n",
+              "bc-set-drvdata",
+          )
+          bc_replace(
+              """\tbcdev->wls_fw_update_time_ms = WLS_FW_UPDATE_TIME_MS;
+          \tbattery_chg_add_debugfs(bcdev);
+          \tbcdev->notify_en = false;
+          \tbattery_chg_notify_enable(bcdev);
+          \tdevice_init_wakeup(bcdev->dev, true);
+          \tschedule_work(&bcdev->usb_type_work);
+
+          \tschedule_delayed_work(&bcdev->charger_debug_info_print_work, 5 * HZ);
+          \tschedule_delayed_work(&bcdev->batt_update_work, 0);
+          \tbcdev->debug_work_en = 1;
+          \tdev->type = &dev_type_xiaomi_uevent;
+
+          \tstrcpy(bcdev->wireless_chip_fw_version, "00.00.00.00");
+          \tbcdev->battery_auth = false;
+          \tbcdev->slave_fg_verify_flag = false;
+          \tbcdev->mtbf_current = 0;
+          \tdev_err(dev, "battery_chg probe done %d\\n");
+
+          \treturn 0;
+          error:
+          \tdown_write(&bcdev->state_sem);
+          \tatomic_set(&bcdev->state, PMIC_GLINK_STATE_DOWN);
+          \tbcdev->initialized = false;
+          \tup_write(&bcdev->state_sem);
+
+          \tpmic_glink_unregister_client(bcdev->client);
+          \tcancel_work_sync(&bcdev->usb_type_work);
+          \tcancel_work_sync(&bcdev->subsys_up_work);
+          \tcancel_work_sync(&bcdev->battery_check_work);
+          \tcomplete(&bcdev->ack);
+          \tunregister_reboot_notifier(&bcdev->reboot_notifier);
+          reg_error:
+          \tif (bcdev->notifier_cookie)
+          \t\tpanel_event_notifier_unregister(bcdev->notifier_cookie);
+          \treturn rc;
+          }
+
+          static int battery_chg_remove(struct platform_device *pdev)
+          {
+          \tstruct battery_chg_dev *bcdev = platform_get_drvdata(pdev);
+
+          \tdown_write(&bcdev->state_sem);
+          \tatomic_set(&bcdev->state, PMIC_GLINK_STATE_DOWN);
+          \tbcdev->initialized = false;
+          \tup_write(&bcdev->state_sem);
+
+          \tif (bcdev->notifier_cookie)
+          \t\tpanel_event_notifier_unregister(bcdev->notifier_cookie);
+
+          \tdevice_init_wakeup(bcdev->dev, false);
+          \tdebugfs_remove_recursive(bcdev->debugfs_dir);
+          \tclass_unregister(&bcdev->battery_class);
+          \tpmic_glink_unregister_client(bcdev->client);
+          \tcancel_work_sync(&bcdev->subsys_up_work);
+          \tcancel_work_sync(&bcdev->usb_type_work);
+          \tcancel_work_sync(&bcdev->battery_check_work);
+          \tunregister_reboot_notifier(&bcdev->reboot_notifier);
+
+          \treturn 0;
+          }
+
+          static const struct of_device_id battery_chg_match_table[] = {
+          \t{ .compatible = "qcom,battery-charger" },
+          \t{},
+          };
+
+          static struct platform_driver battery_chg_driver = {
+          \t.driver = {
+          \t\t.name = "qti_battery_charger",
+          \t\t.of_match_table = battery_chg_match_table,
+          \t},
+          \t.probe = battery_chg_probe,
+          \t.remove = battery_chg_remove,
+          };
+          module_platform_driver(battery_chg_driver);""",
+              """\tbcdev->wls_fw_update_time_ms = WLS_FW_UPDATE_TIME_MS;
+          \tbattery_chg_add_debugfs(bcdev);
+          \tbcdev->notify_en = false;
+          \tdevice_init_wakeup(bcdev->dev, true);
+          \tbcdev->debug_work_en = 1;
+          \tdev->type = &dev_type_xiaomi_uevent;
+
+          \tstrscpy(bcdev->wireless_chip_fw_version, "00.00.00.00",
+          \t\tsizeof(bcdev->wireless_chip_fw_version));
+          \tbcdev->battery_auth = false;
+          \tbcdev->slave_fg_verify_flag = false;
+          \tbcdev->mtbf_current = 0;
+
+          \tspin_lock_irqsave(&bcdev->state_lock, flags);
+          \tbcdev->initialized = true;
+          \tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+
+          \tpmic_glink_client_register(bcdev->client);
+          \tbattery_chg_notify_enable(bcdev);
+          \tschedule_work(&bcdev->usb_type_work);
+          \tschedule_delayed_work(&bcdev->charger_debug_info_print_work, 5 * HZ);
+          \tschedule_delayed_work(&bcdev->batt_update_work, 0);
+          \tdev_info(dev, "battery_chg probe done\\n");
+
+          \treturn 0;
+          error:
+          \tspin_lock_irqsave(&bcdev->state_lock, flags);
+          \tatomic_set(&bcdev->state, SERVREG_SERVICE_STATE_DOWN);
+          \tbcdev->initialized = false;
+          \tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+
+          \tpmic_glink_client_unregister(bcdev->client);
+          \tif (bcdev->psy_list[PSY_TYPE_BATTERY].psy &&
+          \t    !IS_ERR_OR_NULL(bcdev->psy_list[PSY_TYPE_BATTERY].psy->tzd)) {
+          \t\tthermal_zone_device_unregister(bcdev->psy_list[PSY_TYPE_BATTERY].psy->tzd);
+          \t\tbcdev->psy_list[PSY_TYPE_BATTERY].psy->tzd = NULL;
+          \t}
+          \tcancel_work_sync(&bcdev->usb_type_work);
+          \tcancel_work_sync(&bcdev->subsys_up_work);
+          \tcancel_work_sync(&bcdev->battery_check_work);
+          \tcancel_delayed_work_sync(&bcdev->xm_prop_change_work);
+          \tcancel_delayed_work_sync(&bcdev->charger_debug_info_print_work);
+          \tcancel_delayed_work_sync(&bcdev->batt_update_work);
+          \tcomplete(&bcdev->ack);
+          \tunregister_reboot_notifier(&bcdev->shutdown_notifier);
+          \tunregister_reboot_notifier(&bcdev->reboot_notifier);
+          reg_error:
+          \tif (bcdev->notifier_cookie)
+          \t\tpanel_event_notifier_unregister(bcdev->notifier_cookie);
+          \tdestroy_workqueue(bcdev->notify_wq);
+          \treturn rc;
+          }
+
+          static void battery_chg_remove(struct auxiliary_device *pdev)
+          {
+          \tstruct battery_chg_dev *bcdev = dev_get_drvdata(&pdev->dev);
+          \tunsigned long flags;
+
+          \tpmic_glink_client_unregister(bcdev->client);
+          \tspin_lock_irqsave(&bcdev->state_lock, flags);
+          \tatomic_set(&bcdev->state, SERVREG_SERVICE_STATE_DOWN);
+          \tbcdev->initialized = false;
+          \tspin_unlock_irqrestore(&bcdev->state_lock, flags);
+
+          \tif (bcdev->notifier_cookie)
+          \t\tpanel_event_notifier_unregister(bcdev->notifier_cookie);
+
+          \tdevice_init_wakeup(bcdev->dev, false);
+          \tdebugfs_remove_recursive(bcdev->debugfs_dir);
+          \tclass_unregister(&bcdev->battery_class);
+          \tif (bcdev->psy_list[PSY_TYPE_BATTERY].psy &&
+          \t    !IS_ERR_OR_NULL(bcdev->psy_list[PSY_TYPE_BATTERY].psy->tzd)) {
+          \t\tthermal_zone_device_unregister(bcdev->psy_list[PSY_TYPE_BATTERY].psy->tzd);
+          \t\tbcdev->psy_list[PSY_TYPE_BATTERY].psy->tzd = NULL;
+          \t}
+          \tdestroy_workqueue(bcdev->notify_wq);
+          \tcancel_work_sync(&bcdev->subsys_up_work);
+          \tcancel_work_sync(&bcdev->usb_type_work);
+          \tcancel_work_sync(&bcdev->battery_check_work);
+          \tcancel_delayed_work_sync(&bcdev->xm_prop_change_work);
+          \tcancel_delayed_work_sync(&bcdev->charger_debug_info_print_work);
+          \tcancel_delayed_work_sync(&bcdev->batt_update_work);
+          \tunregister_reboot_notifier(&bcdev->shutdown_notifier);
+          \tunregister_reboot_notifier(&bcdev->reboot_notifier);
+          }
+
+          static const struct auxiliary_device_id battery_chg_match_table[] = {
+          \t{ .name = "pmic_glink.power-supply" },
+          \t{},
+          };
+          MODULE_DEVICE_TABLE(auxiliary, battery_chg_match_table);
+
+          static struct auxiliary_driver battery_chg_driver = {
+          \t.name = "qti_battery_charger",
+          \t.id_table = battery_chg_match_table,
+          \t.probe = battery_chg_probe,
+          \t.remove = battery_chg_remove,
+          };
+          module_auxiliary_driver(battery_chg_driver);""",
+              "bc-probe-remove-aux",
+          )
+
+          pw_dir = mod / "xiaomi/power-charger"
+          pw_dir.mkdir(parents=True, exist_ok=True)
+          (pw_dir / "qti_battery_charger.c").write_text(bc, encoding="utf-8")
+          (pw_dir / "Kbuild").write_text(
+              "obj-m += qti_battery_charger.o\n"
+              "ccflags-y += -DCONFIG_QTI_BATTERY_CHARGER=1 \\\n"
+              "             -DCONFIG_MI_WIRELESS=1 \\\n"
+              "             -DCONFIG_WIRELESS_REVERSE_CLOSE=1 \\\n"
+              "             -DCONFIG_TARGET_PRODUCT_SOCRATES=1\n",
+              encoding="utf-8",
+          )
+
+          # Update configs/socrates_modules.conf if entries not present
+          conf = mod / "configs/socrates_modules.conf"
+          if conf.exists():
+              ctxt = conf.read_text(encoding="utf-8")
+              additions = [
+                  "-DCONFIG_QTI_BATTERY_CHARGER=1",
+                  "-DCONFIG_MI_WIRELESS=1",
+                  "-DCONFIG_WIRELESS_REVERSE_CLOSE=1",
+              ]
+              missing = [a for a in additions if a not in ctxt]
+              if missing:
+                  ctxt = ctxt.rstrip() + "\n# Redmi K60 Pro (socrates) power/charger flags\n" + "\n".join(missing) + "\n"
+                  conf.write_text(ctxt, encoding="utf-8")
+
+          print("[OK] Ported socrates qti_battery_charger.c to xiaomi/power-charger/")
+          PY
+
+      - name: Commit and push Stage 2 changes to KuryxCherry/mod (socrates-6.18)
+        run: |
+          set -euo pipefail
+          cd mod
+          git status --short | sed -n '1,80p'
+          git diff --stat
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "Dry run enabled; skipping commit and push."
+            exit 0
+          fi
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Nothing to commit."
+            exit 0
+          fi
+          git config user.name "KuryxCherry"
+          git config user.email "KuryxCherry@users.noreply.github.com"
+          git add -A
+          git commit -m "socrates: clean non-socrates board hooks and port qti_battery_charger for Linux 6.18" \
+            -m "1. Remove 20 unrelated board files and their hooks from display-drivers, camera-kernel, audio-kernel, and touch-drivers to restore clean Qualcomm Kalama paths for Redmi K60 Pro (socrates).
+          2. Port qti_battery_charger.c from KuryxCherry/android_kernel_xiaomi_sm8550 (lineage-24.0 @ a2926f5da8e0, originally Qualcomm Innovation Center, Inc. and Xiaomi 5.15 socrates charger driver) into xiaomi/power-charger/ with Linux 6.18 API adaptation:
+             - Bind via auxiliary_driver to pmic_glink.power-supply using devm_pmic_glink_client_alloc/pmic_glink_client_register/pmic_glink_send.
+             - Replace sleeping state_sem with spinlock state_lock and offload BC_NOTIFY_IND notifications to an ordered workqueue for atomic callback safety.
+             - Update power_supply_desc.usb_types bitmask, const class_attribute callbacks, thermal_tripless_zone_device_register/thermal_zone_device_priv, and const device uevent callback.
+             - Export register_hboost_event_notifier, unregister_hboost_event_notifier, and qti_battery_charger_get_prop for pmic-haptics and audio swr_haptics_dlkm."
+          git push origin HEAD:socrates-6.18
