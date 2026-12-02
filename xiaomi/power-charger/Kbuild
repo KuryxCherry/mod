@@ -1,0 +1,5 @@
+obj-m += qti_battery_charger.o
+ccflags-y += -DCONFIG_QTI_BATTERY_CHARGER=1 \
+             -DCONFIG_MI_WIRELESS=1 \
+             -DCONFIG_WIRELESS_REVERSE_CLOSE=1 \
+             -DCONFIG_TARGET_PRODUCT_SOCRATES=1

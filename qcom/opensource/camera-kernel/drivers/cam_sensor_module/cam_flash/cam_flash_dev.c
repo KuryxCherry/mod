@@ -5,8 +5,6 @@
  *
  */
 
-#include "cam_flash_meizu.h"
-#include "cam_flash_meizu_provider.h"
 #include <linux/module.h>
 #include "cam_flash_dev.h"
 #include "cam_flash_soc.h"
@@ -14,12 +12,6 @@
 #include "cam_common_util.h"
 #include "camera_main.h"
 
-static int cam_flash_meizu_power_ops(struct cam_flash_ctrl *fctrl, bool enable)
-{
-	if (fctrl->is_regulator_enabled == enable)
-		return 0;
-	return cam_flash_meizu_prepare(fctrl, enable);
-}
 
 static int32_t cam_flash_driver_cmd(struct cam_flash_ctrl *fctrl,
 		void *arg, struct cam_flash_private_soc *soc_private)
@@ -216,12 +208,6 @@ static int32_t cam_flash_driver_cmd(struct cam_flash_ctrl *fctrl,
 			goto release_mutex;
 		}
 
-		/* Per-frame preflash commands need the SY7808 powered before I/O. */
-		if (cam_flash_meizu_matches(fctrl)) {
-			rc = cam_flash_meizu_power_ops(fctrl, true);
-			if (rc)
-				goto release_mutex;
-		}
 		fctrl->apply_streamoff = false;
 		fctrl->flash_state = CAM_FLASH_STATE_START;
 		break;
@@ -240,8 +226,6 @@ static int32_t cam_flash_driver_cmd(struct cam_flash_ctrl *fctrl,
 		fctrl->func_tbl.flush_req(fctrl, FLUSH_ALL, 0);
 		fctrl->last_flush_req = 0;
 		cam_flash_off(fctrl);
-		if (cam_flash_meizu_matches(fctrl))
-			cam_flash_meizu_power_ops(fctrl, false);
 		fctrl->flash_state = CAM_FLASH_STATE_ACQUIRE;
 		break;
 	}
@@ -313,7 +297,6 @@ static int cam_flash_subdev_close_internal(struct v4l2_subdev *sd,
 		return -EINVAL;
 	}
 
-	cam_flash_meizu_sysfs_unregister(fctrl);
 	mutex_lock(&fctrl->flash_mutex);
 	cam_flash_shutdown(fctrl);
 	mutex_unlock(&fctrl->flash_mutex);
@@ -586,8 +569,7 @@ static int cam_flash_component_bind(struct device *dev,
 		/* PMIC Flash */
 		fctrl->func_tbl.parser = cam_flash_pmic_pkt_parser;
 		fctrl->func_tbl.apply_setting = cam_flash_pmic_apply_setting;
-		fctrl->func_tbl.power_ops = cam_flash_meizu_matches(fctrl) ?
-			cam_flash_meizu_power_ops : NULL;
+		fctrl->func_tbl.power_ops = NULL;
 		fctrl->func_tbl.flush_req = cam_flash_pmic_flush_request;
 	}
 
@@ -610,12 +592,6 @@ static int cam_flash_component_bind(struct device *dev,
 	mutex_init(&(fctrl->flash_mutex));
 
 	fctrl->flash_state = CAM_FLASH_STATE_INIT;
-	rc = cam_flash_meizu_sysfs_register(fctrl);
-	if (rc) {
-		CAM_ERR(CAM_FLASH, "Meizu flash sysfs registration failed %d", rc);
-		cam_unregister_subdev(&fctrl->v4l2_dev_str);
-		goto free_resource;
-	}
 	CAM_DBG(CAM_FLASH, "Component bound successfully");
 	return rc;
 
@@ -650,7 +626,6 @@ static void cam_flash_component_unbind(struct device *dev,
 		return;
 	}
 
-	cam_flash_meizu_sysfs_unregister(fctrl);
 	mutex_lock(&fctrl->flash_mutex);
 	cam_flash_shutdown(fctrl);
 	mutex_unlock(&fctrl->flash_mutex);
@@ -862,25 +837,10 @@ static void cam_flash_i2c_driver_remove(struct i2c_client *client)
 
 MODULE_DEVICE_TABLE(of, cam_flash_dt_match);
 
-/* Original M2391 platform shutdown stops the factory pattern and shuts all
- * SY7808 providers down before attempting to release GPIO power. */
-static void cam_flash_meizu_platform_shutdown(struct platform_device *pdev)
-{
-	struct cam_flash_ctrl *ctrl = platform_get_drvdata(pdev);
-	int i;
-
-	if (!cam_flash_meizu_matches(ctrl)) return;
-	cam_flash_meizu_sysfs_unregister(ctrl);
-	mutex_lock(&ctrl->flash_mutex);
-	for (i = 0; i < 3; i++) cam_meizu_flash_provider_shutdown(i);
-	if (ctrl->is_regulator_enabled) cam_flash_meizu_prepare(ctrl, false);
-	mutex_unlock(&ctrl->flash_mutex);
-}
 
 struct platform_driver cam_flash_platform_driver = {
 	.probe = cam_flash_platform_probe,
 	.remove = cam_flash_platform_remove,
-	.shutdown = cam_flash_meizu_platform_shutdown,
 	.driver = {
 		.name = "CAM-FLASH-DRIVER",
 		.owner = THIS_MODULE,
@@ -916,16 +876,13 @@ int32_t cam_flash_init_module(void)
 {
 	int32_t rc;
 
-	/* Providers must exist before binding the camera factory/HAL consumers. */
-	rc = cam_meizu_flash_register();
-	if (rc) return rc;
 	rc = platform_driver_register(&cam_flash_platform_driver);
-	if (rc) goto remove_meizu;
+	if (rc)
+		return rc;
 	rc = i2c_add_driver(&cam_flash_i2c_driver);
-	if (!rc) return 0;
+	if (!rc)
+		return 0;
 	platform_driver_unregister(&cam_flash_platform_driver);
-remove_meizu:
-	cam_meizu_flash_unregister();
 	return rc;
 }
 
@@ -933,7 +890,6 @@ void cam_flash_exit_module(void)
 {
 	platform_driver_unregister(&cam_flash_platform_driver);
 	i2c_del_driver(&cam_flash_i2c_driver);
-	cam_meizu_flash_unregister();
 }
 
 MODULE_DESCRIPTION("CAM FLASH");

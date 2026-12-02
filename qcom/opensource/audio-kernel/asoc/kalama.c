@@ -70,7 +70,6 @@
 #define STEREO_SPEAKER  2
 #define QUAD_SPEAKER	4
 
-#include "kalama-meizu.inc"
 
 enum {
 	WCD937X_DEV_INDEX,
@@ -1027,19 +1026,22 @@ static struct snd_soc_dai_link msm_mi2s_dai_links[] = {
 		.name = LPASS_BE_SEC_MI2S_RX,
 		.stream_name = LPASS_BE_SEC_MI2S_RX,
 		.playback_only = 1,
-		.ops = &cs35l45_be_ops,
-		.init = cs35l45_init,
+		.trigger = {SND_SOC_DPCM_TRIGGER_POST,
+			SND_SOC_DPCM_TRIGGER_POST},
+		.ops = &msm_common_be_ops,
 		.ignore_suspend = 1,
 		.ignore_pmdown_time = 1,
-		SND_SOC_DAILINK_REG(secondary_smartpa_aif),
+		SND_SOC_DAILINK_REG(sec_mi2s_rx),
 	},
 	{
 		.name = LPASS_BE_SEC_MI2S_TX,
 		.stream_name = LPASS_BE_SEC_MI2S_TX,
 		.capture_only = 1,
-		.ops = &cs35l45_be_ops,
+		.trigger = {SND_SOC_DPCM_TRIGGER_POST,
+			SND_SOC_DPCM_TRIGGER_POST},
+		.ops = &msm_common_be_ops,
 		.ignore_suspend = 1,
-		SND_SOC_DAILINK_REG(secondary_smartpa_aif),
+		SND_SOC_DAILINK_REG(sec_mi2s_tx),
 	},
 	{
 		.name = LPASS_BE_TERT_MI2S_RX,
@@ -1424,27 +1426,6 @@ static struct snd_soc_dai_link msm_stub_be_dai_links[] = {
 	},
 };
 
-static struct snd_soc_dai_link meizu_stub_be_dai_links[] = {
-	/* Backend DAI Links */
-	{
-		.name = LPASS_BE_PRI_AUXPCM_RX,
-		.stream_name = LPASS_BE_PRI_AUXPCM_RX,
-		.playback_only = 1,
-		.init = &msm_audrx_stub_init,
-		.ignore_pmdown_time = 1,
-		.ignore_suspend = 1,
-		.ops = &msm_stub_be_ops,
-		SND_SOC_DAILINK_REG(auxpcm_rx_stub),
-	},
-	{
-		.name = LPASS_BE_PRI_AUXPCM_TX,
-		.stream_name = LPASS_BE_PRI_AUXPCM_TX,
-		.capture_only = 1,
-		.ignore_suspend = 1,
-		.ops = &msm_stub_be_ops,
-		SND_SOC_DAILINK_REG(auxpcm_tx_stub),
-	},
-};
 
 
 
@@ -1456,7 +1437,7 @@ static const struct of_device_id kalama_asoc_machine_of_match[]  = {
 	{},
 };
 
-static int msm_snd_card_late_probe_body(struct snd_soc_card *card)
+static int msm_snd_card_late_probe(struct snd_soc_card *card)
 {
 	struct snd_soc_component *component = NULL;
 	struct snd_soc_pcm_runtime *rtd;
@@ -1525,18 +1506,6 @@ err_hs_detect:
 	return ret;
 }
 
-static int msm_snd_card_late_probe(struct snd_soc_card *card)
-{
-	int ret;
-
-	/* Original init failure does not prevent the rest of card setup. */
-	if (!usbc_analog_detect_init(card))
-		usbc_analog_detect_start(card);
-	ret = msm_snd_card_late_probe_body(card);
-	if (ret)
-		usbc_analog_detect_deinit(card);
-	return ret;
-}
 
 static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev, int wsa_max_devs)
 {
@@ -1559,11 +1528,6 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev, int w
 		dailink = devm_kcalloc(dev, KALAMA_MAX_LINKS, sizeof(*dailink), GFP_KERNEL);
 		if (!card || !dailink)
 			return NULL;
-		card->codec_conf = devm_kmemdup(dev, cs35l45_codec_conf,
-					       sizeof(cs35l45_codec_conf), GFP_KERNEL);
-		if (!card->codec_conf)
-			return NULL;
-		card->num_configs = ARRAY_SIZE(cs35l45_codec_conf);
 
 		/* late probe uses dai link at index '0' to get wcd component */
 		memcpy(dailink + total_links,
@@ -1671,15 +1635,11 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev, int w
 		}
 
 	} else {
-		const char *model;
 		struct snd_soc_dai_link *links = msm_stub_be_dai_links;
 
 		card = devm_kmemdup(dev, &snd_soc_card_stub_msm, sizeof(*card), GFP_KERNEL);
 		if (!card)
 			return NULL;
-		if (!of_property_read_string(dev->of_node, "qcom,model", &model) &&
-		    !strcmp(model, "meizu-stub-snd-card"))
-			links = meizu_stub_be_dai_links;
 		total_links = ARRAY_SIZE(msm_stub_be_dai_links);
 		dailink = devm_kmemdup_array(dev, links, total_links, sizeof(*links), GFP_KERNEL);
 		if (!dailink)
@@ -1690,10 +1650,8 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev, int w
 		card->owner = THIS_MODULE;
 		card->dai_link = dailink;
 		card->num_links = total_links;
-		if (!strcmp(match->data, "codec")) {
+		if (!strcmp(match->data, "codec"))
 			card->late_probe = msm_snd_card_late_probe;
-			card->remove = meizu_card_remove;
-		}
 	}
 
 	return card;
@@ -2336,7 +2294,6 @@ static int msm_asoc_machine_probe(struct platform_device *pdev)
 
 	return 0;
 err:
-	usbc_analog_detect_deinit(card);
 	if (card && snd_soc_card_get_drvdata(card)) {
 		msm_common_snd_deinit(msm_common_get_pdata(card));
 		msm_common_set_pdata(card, NULL);
@@ -2356,7 +2313,6 @@ static void msm_asoc_machine_remove(struct platform_device *pdev)
 	if (pdata)
 		common_pdata = pdata->common_pdata;
 
-	usbc_analog_detect_deinit(card);
 	snd_event_master_deregister(&pdev->dev);
 	/* Shutdown callbacks still need common state until ALSA is drained. */
 	snd_soc_unregister_card(card);
