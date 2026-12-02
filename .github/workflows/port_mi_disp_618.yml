@@ -54,10 +54,7 @@ jobs:
             > out_report/imp.patch
 
           git apply --3way --ignore-whitespace out_report/imp.patch || true
-
-          git diff "a9233bf62d465bb3297573a2768ba440c44dd602^" "a9233bf62d465bb3297573a2768ba440c44dd602" -- \
-            'qcom/opensource/display-drivers/msm/dsi/dsi_ctrl.c' > out_report/dsi_ctrl_unwind.patch
-          git apply --ignore-whitespace out_report/dsi_ctrl_unwind.patch
+          git reset -q
 
           python3 - <<'PY'
           import os, re, glob
@@ -125,6 +122,22 @@ jobs:
               raise RuntimeError(f"Unexpected conflict #{n} in dsi_display.c:\nOURS:\n{ours}\nTHEIRS:\n{theirs}")
 
           resolve_all("msm/dsi/dsi_display.c", resolve_dsi_display)
+
+          # Commit a9233bf6: unwind clock request when enable fails (dsi_ctrl.c)
+          dc_path = os.path.join(ROOT, "msm/dsi/dsi_ctrl.c")
+          with open(dc_path, "r", encoding="utf-8") as f:
+              dc = f.read()
+          old_clk = 'DSI_CTRL_ERR(dsi_ctrl, "failed to enable clocks\\n");\n\t\tgoto error_disable_gdsc;'
+          if old_clk in dc:
+              dc = dc.replace(
+                  old_clk,
+                  'DSI_CTRL_ERR(dsi_ctrl, "failed to enable clocks\\n");\n\t\tgoto error_disable_clks;',
+                  1,
+              )
+              dc = dc.replace("\nerror_disable_gdsc:\n\t(void)pm_runtime_put_sync(dsi_ctrl->drm_dev->dev);", "\n\t(void)pm_runtime_put_sync(dsi_ctrl->drm_dev->dev);", 1)
+              with open(dc_path, "w", encoding="utf-8") as f:
+                  f.write(dc)
+              print("Applied a9233bf6 (clk enable unwind) to dsi_ctrl.c")
 
           # Commit 6960ce9e: Keep LHBM alpha in sync with backlight changes
           dp_path = os.path.join(ROOT, "msm/dsi/dsi_panel.c")
