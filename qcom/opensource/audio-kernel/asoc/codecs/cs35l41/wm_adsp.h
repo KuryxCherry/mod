@@ -227,7 +227,7 @@ struct wm_adsp_ops {
 		break; \
 	} \
 	if (__ret) \
-		pr_info("I2C retry : regmap_read: %d, (0x%x, %x), ret = %d\n", __i, reg, val, __ret); \
+		pr_info("I2C retry : regmap_read: %d, (0x%x, %p), ret = %d\n", __i, reg, val, __ret); \
 	__ret; \
 })
 
@@ -244,7 +244,7 @@ struct wm_adsp_ops {
 		break; \
 	} \
 	if (__ret) \
-		pr_info("I2C retry : regmap_raw_write: %d, (0x%x, %p, %d), ret = %d\n", __i, reg, val, len, __ret); \
+		pr_info("I2C retry : regmap_raw_write: %d, (0x%x, %p, %zu), ret = %d\n", __i, reg, val, (size_t)(len), __ret); \
 	__ret; \
 })
 
@@ -261,7 +261,7 @@ struct wm_adsp_ops {
 		break; \
 	} \
 	if (__ret) \
-		pr_info("I2C retry : regmap_raw_write_async: %d, (0x%x, %p, %d), ret = %d\n", __i, reg, val, len, __ret); \
+		pr_info("I2C retry : regmap_raw_write_async: %d, (0x%x, %p, %zu), ret = %d\n", __i, reg, val, (size_t)(len), __ret); \
 	__ret; \
 })
 #undef regmap_raw_read
@@ -277,7 +277,7 @@ struct wm_adsp_ops {
 		break; \
 	} \
 	if (__ret) \
-		pr_info("I2C retry : regmap_raw_read: %d, (0x%x, %p, %d), ret = %d\n", __i, reg, val, len, __ret); \
+		pr_info("I2C retry : regmap_raw_read: %d, (0x%x, %p, %zu), ret = %d\n", __i, reg, val, (size_t)(len), __ret); \
 	__ret; \
 })
 extern const struct soc_enum wm_adsp_fw_enum[];
