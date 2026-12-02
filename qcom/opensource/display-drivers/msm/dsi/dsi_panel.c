@@ -550,50 +550,6 @@ static int dsi_panel_wled_register(struct dsi_panel *panel,
 	return 0;
 }
 
-
-
-
-
-
-
-
-/* Stock explicit AOD control also restores the saved ADFR request. */
-int dsi_panel_meizu_set_aod(struct dsi_panel *panel, bool active)
-{
-	int rc = 0;
-
-	if (!panel)
-		return -EINVAL;
-	mutex_lock(&panel->panel_lock);
-	if (panel->panel_initialized && panel->meizu_aod_active != active) {
-		panel->meizu_last_aod_command = -1;
-		rc = dsi_panel_tx_cmd_set(panel, active ? DSI_CMD_SET_NOR2AOD :
-			DSI_CMD_SET_AOD2NOR);
-		if (!rc)
-			panel->meizu_aod_active = active;
-	}
-	mutex_unlock(&panel->panel_lock);
-	dsi_panel_meizu_set_adfr(panel, panel->meizu_adfr_fps, true);
-	return rc;
-}
-
-int dsi_panel_meizu_set_aod_light(struct dsi_panel *panel, int mode,
-		int *current_mode)
-{
-	int rc = -EINVAL;
-
-	mutex_lock(&panel->panel_lock);
-	if (panel->panel_initialized && (mode == 0 || mode == 1)) {
-		rc = dsi_panel_tx_cmd_set(panel, mode ?
-			DSI_CMD_SET_AOD_HIGH_BRIGHTNESS :
-			DSI_CMD_SET_AOD_LOW_BRIGHTNESS);
-		/* Stock updates this global even when transmission fails. */
-		*current_mode = mode;
-	}
-	mutex_unlock(&panel->panel_lock);
-	return rc;
-}
-
 static int dsi_panel_update_backlight(struct dsi_panel *panel,
 	u32 bl_lvl)
 {
