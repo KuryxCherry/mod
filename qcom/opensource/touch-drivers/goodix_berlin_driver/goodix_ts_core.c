@@ -1131,6 +1131,11 @@ static int goodix_parse_dt(struct device_node *node,
 	}
 
 
+	board_data->support_thp_fw = of_property_read_bool(node,
+					"goodix,support-thp-fw");
+	if (board_data->support_thp_fw)
+		ts_info("goodix THP firmware coordinate mode enabled");
+
 	/*get pen-enable switch and pen keys, must after "key map"*/
 	board_data->pen_enable = of_property_read_bool(node,
 					"goodix,pen-enable");
@@ -1885,6 +1890,10 @@ out:
 	hw_ops->irq_enable(core_data, true);
 	/* open esd */
 	goodix_ts_blocking_notify(NOTIFY_RESUME, NULL);
+	if (core_data->board_data.support_thp_fw && hw_ops->set_coor_mode)
+		hw_ops->set_coor_mode(core_data);
+	if (core_data->high_report_rate && hw_ops->switch_report_rate)
+		hw_ops->switch_report_rate(core_data, true);
 	ts_info("Resume end");
 	return 0;
 }
@@ -2197,6 +2206,8 @@ skip_to_stage2_init:
 		goto uninit_fw;
 	}
 	cd->init_stage = CORE_INIT_STAGE2;
+	if (cd->board_data.support_thp_fw && cd->hw_ops->set_coor_mode)
+		cd->hw_ops->set_coor_mode(cd);
 	mutex_unlock(&goodix_later_init_tmutex);
 	complete(&cd->init_thread_done);
 	return 0;
@@ -2472,6 +2483,75 @@ static void goodix_ts_fill_qts_vendor_data(struct qts_vendor_data *qts_vendor_da
  * goodix_ts_probe - called by kernel when Goodix touch
  *  platform driver is added.
  */
+static int goodix_set_cur_value(void *private, enum touch_mode mode, int value)
+{
+	struct goodix_ts_core *ts_core = private;
+
+	switch (mode) {
+	case TOUCH_MODE_DOUBLETAP_GESTURE:
+		if (value)
+			ts_core->gesture_type |= GESTURE_DOUBLE_TAP;
+		else
+			ts_core->gesture_type &= ~GESTURE_DOUBLE_TAP;
+		break;
+	case TOUCH_MODE_SINGLETAP_GESTURE:
+		if (value)
+			ts_core->gesture_type |= GESTURE_SINGLE_TAP;
+		else
+			ts_core->gesture_type &= ~GESTURE_SINGLE_TAP;
+		break;
+	case TOUCH_MODE_FOD_PRESS_GESTURE:
+		if (value)
+			ts_core->gesture_type |= GESTURE_FOD_PRESS;
+		else
+			ts_core->gesture_type &= ~GESTURE_FOD_PRESS;
+		break;
+	case TOUCH_MODE_NONUI_MODE:
+		ts_core->nonui_enabled = value != 0;
+		break;
+	case TOUCH_MODE_REPORT_RATE:
+		if (ts_core->hw_ops && ts_core->hw_ops->switch_report_rate)
+			ts_core->hw_ops->switch_report_rate(ts_core, value != 0);
+		break;
+	default:
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static int goodix_get_mode_value(void *private, enum touch_mode mode)
+{
+	struct goodix_ts_core *ts_core = private;
+
+	switch (mode) {
+	case TOUCH_MODE_DOUBLETAP_GESTURE:
+		return (ts_core->gesture_type & GESTURE_DOUBLE_TAP) != 0;
+	case TOUCH_MODE_SINGLETAP_GESTURE:
+		return (ts_core->gesture_type & GESTURE_SINGLE_TAP) != 0;
+	case TOUCH_MODE_FOD_PRESS_GESTURE:
+		return (ts_core->gesture_type & GESTURE_FOD_PRESS) != 0;
+	case TOUCH_MODE_NONUI_MODE:
+		return ts_core->nonui_enabled ? 2 : 0;
+	case TOUCH_MODE_REPORT_RATE:
+		return ts_core->high_report_rate ? 1 : 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static void goodix_xiaomi_touch_init(struct goodix_ts_core *ts_core)
+{
+	ts_core->xiaomi_touch.set_mode_value = goodix_set_cur_value;
+	ts_core->xiaomi_touch.get_mode_value = goodix_get_mode_value;
+	ts_core->xiaomi_touch.private = ts_core;
+	register_xiaomi_touch_client(TOUCH_ID_PRIMARY, &ts_core->xiaomi_touch);
+}
+
+static void goodix_xiaomi_touch_deinit(struct goodix_ts_core *ts_core)
+{
+	unregister_xiaomi_touch_client(TOUCH_ID_PRIMARY);
+}
+
 static int goodix_ts_probe(struct platform_device *pdev)
 {
 	struct goodix_ts_core *core_data = NULL;
@@ -2616,6 +2696,7 @@ skip_to_power_gpio_setup:
 		goto err_out;
 	}
 
+	goodix_xiaomi_touch_init(core_data);
 	ts_info("goodix_ts_core probe success");
 	return 0;
 
@@ -2633,6 +2714,7 @@ static void goodix_ts_remove(struct platform_device *pdev)
 	struct goodix_ts_esd *ts_esd = &core_data->ts_esd;
 
 	wait_for_completion(&core_data->init_thread_done);
+	goodix_xiaomi_touch_deinit(core_data);
 	if (core_data->qts_en)
 		qts_client_unregister();
 

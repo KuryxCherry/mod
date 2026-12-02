@@ -1,0 +1,3 @@
+obj-m += goodix_fod.o
+goodix_fod-y := gf_spi.o platform.o netlink.o
+ccflags-y += -DUSE_PLATFORM_BUS -DGOODIX_DRM_INTERFACE_WA -DCONFIG_INPUT_FINGERPRINT=1 -Wno-missing-prototypes -Wno-unused-function -Wno-unused-variable -Wno-format

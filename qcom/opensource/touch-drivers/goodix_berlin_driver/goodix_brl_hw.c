@@ -1518,6 +1518,64 @@ exit:
 	return ret;
 }
 
+#define GOODIX_BRLD_CMD_RAWDATA 0x90
+#define GOODIX_BRLD_CMD_COORD 0x91
+#define GOODIX_HIGH_RATE_CMD 0xC0
+
+static int brl_set_coor_mode(struct goodix_ts_core *cd)
+{
+	struct goodix_ts_cmd cmd;
+	int ret = 0;
+
+	if (cd->bus->ic_type != IC_TYPE_BERLIN_D)
+		return ret;
+
+	if (cd->init_stage < CORE_INIT_STAGE2)
+		return 0;
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.cmd = GOODIX_BRLD_CMD_RAWDATA;
+	cmd.data[0] = 0;
+	cmd.len = 5;
+	ret = cd->hw_ops->send_cmd(cd, &cmd);
+	if (ret < 0) {
+		ts_err("could not disable rawdata mode, err %d", ret);
+		return ret;
+	}
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.cmd = GOODIX_BRLD_CMD_COORD;
+	cmd.data[0] = 0x81;
+	cmd.len = 5;
+	ret = cd->hw_ops->send_cmd(cd, &cmd);
+	if (ret < 0) {
+		ts_err("could not enable coor mode, err %d", ret);
+		return ret;
+	}
+
+	ts_info("enabled socrates GT9916S coordinate mode");
+	return 0;
+}
+
+static int brl_switch_report_rate(struct goodix_ts_core *cd, bool high)
+{
+	struct goodix_ts_cmd cmd;
+	int ret = 0;
+
+	memset(&cmd, 0, sizeof(cmd));
+	cmd.cmd = GOODIX_HIGH_RATE_CMD;
+	cmd.len = 5;
+	cmd.data[0] = high ? 1 : 0;
+	ret = cd->hw_ops->send_cmd(cd, &cmd);
+	if (ret < 0) {
+		ts_err("failed to send report rate cmd, high=%d err=%d", high, ret);
+		return ret;
+	}
+	ts_info("report rate switch: %s", high ? "480HZ" : "240HZ");
+	cd->high_report_rate = high;
+	return 0;
+}
+
 static struct goodix_ts_hw_ops brl_hw_ops = {
 	.power_on = brl_power_on,
 	.resume = brl_resume,
@@ -1536,6 +1594,8 @@ static struct goodix_ts_hw_ops brl_hw_ops = {
 	.event_handler = brl_event_handler,
 	.after_event_handler = brl_after_event_handler,
 	.get_capacitance_data = brl_get_capacitance_data,
+	.set_coor_mode = brl_set_coor_mode,
+	.switch_report_rate = brl_switch_report_rate,
 };
 
 struct goodix_ts_hw_ops *goodix_get_hw_ops(void)

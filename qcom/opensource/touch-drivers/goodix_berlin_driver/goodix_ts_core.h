@@ -28,6 +28,7 @@
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/input.h>
+#include <linux/input/xiaomi_touch.h>
 #include <linux/interrupt.h>
 #include <linux/completion.h>
 #include <linux/of_irq.h>
@@ -303,6 +304,7 @@ struct goodix_ts_board_data {
 	unsigned int panel_max_w; /*major and minor*/
 	unsigned int panel_max_p; /*pressure*/
 	bool invert_xy;
+	bool support_thp_fw;
 
 	bool pen_enable;
 	char fw_name[GOODIX_MAX_STR_LABLE_LEN];
@@ -457,6 +459,8 @@ struct goodix_ts_hw_ops {
 	int (*after_event_handler)(struct goodix_ts_core *cd);
 	int (*get_capacitance_data)(struct goodix_ts_core *cd,
 			struct ts_rawdata_info *info);
+	int (*set_coor_mode)(struct goodix_ts_core *cd);
+	int (*switch_report_rate)(struct goodix_ts_core *cd, bool high);
 };
 
 /*
@@ -541,6 +545,9 @@ struct goodix_ts_core {
 	atomic_t trusted_touch_mode;
 #endif
 	bool qts_en;
+	bool high_report_rate;
+	bool nonui_enabled;
+	struct xiaomi_touch_interface xiaomi_touch;
 	struct completion init_thread_done;
 	struct mutex tui_transition_lock;
 };

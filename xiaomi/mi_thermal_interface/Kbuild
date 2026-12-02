@@ -1,0 +1,2 @@
+obj-m += mi_thermal_interface.o
+ccflags-y += -DCONFIG_MI_THERMAL_MULTI_CHARGE=1 -Wno-missing-prototypes -Wno-unused-function -Wno-unused-variable

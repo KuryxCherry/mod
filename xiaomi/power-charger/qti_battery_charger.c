@@ -2166,6 +2166,16 @@ static void battery_chg_subsys_up_work(struct work_struct *work)
 
 	battery_chg_notify_enable(bcdev);
 
+	/* Refresh max charge current once pmic_glink ADSP channel is up. */
+	rc = read_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_BATTERY],
+			      BATT_CHG_CTRL_LIM_MAX);
+	if (!rc && bcdev->psy_list[PSY_TYPE_BATTERY].prop[BATT_CHG_CTRL_LIM_MAX] > 0) {
+		u32 max_fcc = bcdev->psy_list[PSY_TYPE_BATTERY].prop[BATT_CHG_CTRL_LIM_MAX];
+		bcdev->thermal_fcc_ua = max_fcc;
+		if (bcdev->thermal_levels)
+			bcdev->thermal_levels[0] = max_fcc;
+	}
+
 	/*
 	 * Give some time after enabling notification so that USB adapter type
 	 * information can be obtained properly which is essential for setting
@@ -5243,8 +5253,10 @@ static int battery_chg_parse_dt(struct battery_chg_dev *bcdev)
 		pr_err("Error in reading qcom,thermal-mitigation, rc=%d\n", rc);
 		return rc;
 	}
+	if (!bcdev->thermal_levels[0] && len > 0)
+		bcdev->thermal_levels[0] = bcdev->thermal_levels[1];
 	bcdev->num_thermal_levels = MAX_THERMAL_LEVEL;
-	bcdev->thermal_fcc_ua = pst->prop[BATT_CHG_CTRL_LIM_MAX];
+	bcdev->thermal_fcc_ua = bcdev->thermal_levels[0];
 	bcdev->shutdown_delay_en = of_property_read_bool(node, "mi,support-shutdown-delay");
 
 	return 0;
@@ -5381,9 +5393,10 @@ static int battery_chg_register_panel_notifier(struct battery_chg_dev *bcdev)
 	if (IS_ERR(cookie)) {
 		rc = PTR_ERR(cookie);
 		dev_err(bcdev->dev, "Failed to register panel event notifier, rc=%d\n", rc);
+		return 0;
 	}
 
-	pr_err("register panel notifier successful\n");
+	pr_info("register panel notifier successful\n");
 	bcdev->notifier_cookie = cookie;
 	return 0;
 }
@@ -5686,7 +5699,7 @@ error:
 	unregister_reboot_notifier(&bcdev->shutdown_notifier);
 	unregister_reboot_notifier(&bcdev->reboot_notifier);
 reg_error:
-	if (bcdev->notifier_cookie)
+	if (!IS_ERR_OR_NULL(bcdev->notifier_cookie))
 		panel_event_notifier_unregister(bcdev->notifier_cookie);
 	destroy_workqueue(bcdev->notify_wq);
 	return rc;
@@ -5703,7 +5716,7 @@ static void battery_chg_remove(struct auxiliary_device *pdev)
 	bcdev->initialized = false;
 	spin_unlock_irqrestore(&bcdev->state_lock, flags);
 
-	if (bcdev->notifier_cookie)
+	if (!IS_ERR_OR_NULL(bcdev->notifier_cookie))
 		panel_event_notifier_unregister(bcdev->notifier_cookie);
 
 	device_init_wakeup(bcdev->dev, false);
@@ -5723,6 +5736,7 @@ static void battery_chg_remove(struct auxiliary_device *pdev)
 	cancel_delayed_work_sync(&bcdev->batt_update_work);
 	unregister_reboot_notifier(&bcdev->shutdown_notifier);
 	unregister_reboot_notifier(&bcdev->reboot_notifier);
+	bcdev->dev->type = NULL;
 }
 
 static const struct auxiliary_device_id battery_chg_match_table[] = {
