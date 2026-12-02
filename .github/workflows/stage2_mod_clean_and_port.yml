@@ -901,7 +901,7 @@ jobs:
           (mod / kal_c).write_text(kal_txt, encoding="utf-8")
 
           # ------------------------------------------------------------------
-          # 5. Clean touch-drivers/Kbuild
+          # 5. Clean touch-drivers/Kbuild & goodix_berlin_driver ifdef blocks
           # ------------------------------------------------------------------
           touch_kb = "qcom/opensource/touch-drivers/Kbuild"
           replace_exact(
@@ -916,6 +916,17 @@ jobs:
               "",
               "touch-kbuild-meizu",
           )
+          for gfile in [
+              "qcom/opensource/touch-drivers/goodix_berlin_driver/goodix_ts_core.c",
+              "qcom/opensource/touch-drivers/goodix_berlin_driver/goodix_ts_gesture.c",
+              "qcom/opensource/touch-drivers/goodix_berlin_driver/goodix_ts_core.h",
+          ]:
+              gp = mod / gfile
+              gt = gp.read_text(encoding="utf-8")
+              gt2, n = re.subn(r"#ifdef CONFIG_TOUCHSCREEN_GOODIX_BRL_MEIZU\n.*?#endif\n", "", gt, flags=re.S)
+              assert n > 0, f"Expected GOODIX_BRL_MEIZU blocks in {gfile}"
+              gp.write_text(gt2, encoding="utf-8")
+              print(f"[CLEAN] {gfile}: stripped {n} GOODIX_BRL_MEIZU blocks")
 
           # Verify zero remaining broken includes
           chk = subprocess.run(
