@@ -8,6 +8,7 @@
 #include <linux/reboot.h>
 #include <linux/string.h>
 #include <linux/of.h>
+#include <drm/drm_panel.h>
 #include <net/netlink.h>
 #include <net/genetlink.h>
 #include <linux/suspend.h>
@@ -878,7 +879,7 @@ static int thermal_check_panel(struct device_node *np)
 
 	for (i = 0; i < count; i++) {
 		node = of_parse_phandle(np, "panel", i);
-		printk(KERN_ERR "%s: try to add of node panel: %s\n", __func__,
+		printk(KERN_ERR "%s: try to add of node panel: %pOF\n", __func__,
 		       node);
 		panel = of_drm_find_panel(node);
 		of_node_put(node);
@@ -893,7 +894,7 @@ static int thermal_check_panel(struct device_node *np)
 		pr_err("%s ERROR: Cannot fine prim_panel of node!", __func__);
 	}
 	printk(KERN_ERR
-	       "%s: count of panel in node PTR_ERR_prim_panel  is: %d\n",
+	       "%s: count of panel in node PTR_ERR_prim_panel  is: %ld\n",
 	       __func__, PTR_ERR(prim_panel));
 #if IS_ENABLED(CONFIG_HAVE_MULTI_SCREEN)
 find_sec_panel:
@@ -905,7 +906,7 @@ find_sec_panel:
 	}
 	for (i = 0; i < count; i++) {
 		node = of_parse_phandle(np, "panel1", i);
-		printk(KERN_ERR "%s: try to add of node panel1: %s\n", __func__,
+		printk(KERN_ERR "%s: try to add of node panel1: %pOF\n", __func__,
 		       node);
 		panel = of_drm_find_panel(node);
 		of_node_put(node);
@@ -918,7 +919,7 @@ find_sec_panel:
 		pr_err("%s ERROR: Cannot fine sec_panel of node!", __func__);
 	}
 	printk(KERN_ERR
-	       "%s: count of panel1 in node PTR_ERR_sec_panel  is: %d\n",
+	       "%s: count of panel1 in node PTR_ERR_sec_panel  is: %ld\n",
 	       __func__, PTR_ERR(sec_panel));
 #endif
 out:
@@ -931,8 +932,7 @@ static void create_thermal_message_node(void)
 	struct class *cls = thermal_get_class();
 
 	if (!cls) {
-		pr_err("%s: thermal_class is NULL
-", __func__);
+		pr_err("%s: thermal_class is NULL\n", __func__);
 		return;
 	}
 	if (!mi_thermal_dev.class) {
@@ -941,8 +941,7 @@ static void create_thermal_message_node(void)
 			device_create(mi_thermal_dev.class, NULL, 'H', NULL,
 				      "thermal_message");
 		if (IS_ERR_OR_NULL(mi_thermal_dev.dev)) {
-			pr_err("%s create device dev err
-", __func__);
+			pr_err("%s create device dev err\n", __func__);
 			mi_thermal_dev.dev = NULL;
 			mi_thermal_dev.class = NULL;
 			return;
@@ -951,8 +950,7 @@ static void create_thermal_message_node(void)
 		ret = sysfs_create_group(&mi_thermal_dev.dev->kobj,
 					 &mi_thermal_dev.attrs);
 		if (ret) {
-			pr_err("%s ERROR: Cannot create sysfs structure!:%d
-",
+			pr_err("%s ERROR: Cannot create sysfs structure!:%d\n",
 			       __func__, ret);
 			return;
 		}
@@ -961,8 +959,7 @@ static void create_thermal_message_node(void)
 
 static void destroy_thermal_message_node(void)
 {
-	pr_info("%s: destroy_thermal_message_node
-", __func__);
+	pr_info("%s: destroy_thermal_message_node\n", __func__);
 	if (!IS_ERR_OR_NULL(mi_thermal_dev.dev)) {
 		sysfs_remove_group(&mi_thermal_dev.dev->kobj, &mi_thermal_dev.attrs);
 		mi_thermal_dev.dev = NULL;

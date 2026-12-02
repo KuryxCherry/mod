@@ -15,6 +15,7 @@
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <drm/drm_panel.h>
 #include <linux/soc/qcom/panel_event_notifier.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
