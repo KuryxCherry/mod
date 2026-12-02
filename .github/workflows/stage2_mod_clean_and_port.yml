@@ -937,7 +937,7 @@ jobs:
           bc = src515
 
           def bc_replace(old: str, new: str, label: str = ""):
-              nonlocal bc
+              global bc
               if old not in bc:
                   raise RuntimeError(f"qti_battery_charger anchor not found ({label}):\n{old[:240]}")
               cnt = bc.count(old)
