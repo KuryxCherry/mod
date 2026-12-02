@@ -1,0 +1,708 @@
+name: Stage 3 Port Remaining Socrates Xiaomi Drivers & Runtime Fixes
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run only (do not push)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  stage3-mod:
+    name: Port socrates Xiaomi drivers, Goodix THP, CS35L41 & charger fixes (6.18)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout KuryxCherry/mod (socrates-6.18)
+        uses: actions/checkout@v4
+        with:
+          ref: socrates-6.18
+          fetch-depth: 1
+          path: mod
+
+      - name: Fetch read-only 5.15 socrates reference sources
+        run: |
+          set -euo pipefail
+          mkdir -p ref515/goodix_fod ref515/cs35l41
+          K515="https://raw.githubusercontent.com/KuryxCherry/android_kernel_xiaomi_sm8550/a2926f5da8e0cf196a0763210d06678d80a12b92"
+          M515="https://raw.githubusercontent.com/KuryxCherry/android_kernel_xiaomi_sm8550-modules/lineage-24.0"
+
+          curl -fsSL --retry 3 "$K515/drivers/misc/hwid/hwid.c" -o ref515/hwid.c
+          curl -fsSL --retry 3 "$K515/drivers/misc/hwid/hwid.h" -o ref515/hwid.h
+          curl -fsSL --retry 3 "$K515/drivers/gpu/drm/xiaomi/mi_disp_notifier.c" -o ref515/mi_disp_notifier.c
+          curl -fsSL --retry 3 "$K515/include/drm/xiaomi/mi_disp_notifier.h" -o ref515/mi_disp_notifier.h
+          curl -fsSL --retry 3 "$K515/drivers/regulator/wl2866d.c" -o ref515/wl2866d.c
+          curl -fsSL --retry 3 "$K515/drivers/thermal/mi_thermal_interface.c" -o ref515/mi_thermal_interface.c
+          curl -fsSL --retry 3 "$K515/drivers/input/touchscreen/xiaomi/xiaomi_touch.c" -o ref515/xiaomi_touch.c
+          curl -fsSL --retry 3 "$K515/drivers/input/touchscreen/xiaomi/xiaomi_touch.h" -o ref515/xiaomi_touch.h
+
+          for f in gf_spi.c gf_spi.h platform.c netlink.c; do
+            curl -fsSL --retry 3 "$K515/drivers/input/fingerprint/goodix_fod/$f" -o "ref515/goodix_fod/$f"
+          done
+
+          for f in Kbuild cs35l41.c cs35l41.h cs35l41-i2c.c cs35l41-tables.c wm_adsp.c wm_adsp.h wmfw.h; do
+            curl -fsSL --retry 3 "$M515/qcom/opensource/audio-kernel/asoc/codecs/cs35l41/$f" -o "ref515/cs35l41/$f"
+          done
+          curl -fsSL --retry 3 "$M515/qcom/opensource/audio-kernel/include/uapi/audio/sound/cs35l41.h" -o ref515/cs35l41/sound_cs35l41.h
+
+          ls -la ref515 ref515/goodix_fod ref515/cs35l41
+
+      - name: Apply Stage 3 socrates 6.18 ports and runtime fixes
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import shutil
+
+          mod = pathlib.Path("mod")
+          ref = pathlib.Path("ref515")
+
+          def replace_exact(path: pathlib.Path, old: str, new: str, label: str):
+              txt = path.read_text(encoding="utf-8")
+              if old not in txt:
+                  raise RuntimeError(f"Anchor not found in {path} ({label}):\n{old[:240]}")
+              cnt = txt.count(old)
+              if cnt != 1:
+                  raise RuntimeError(f"Anchor matched {cnt} times in {path} ({label})")
+              path.write_text(txt.replace(old, new, 1), encoding="utf-8")
+
+          # ==================================================================
+          # 1. Runtime safety fixes in xiaomi/power-charger/qti_battery_charger.c
+          # ==================================================================
+          bc_p = mod / "xiaomi/power-charger/qti_battery_charger.c"
+          replace_exact(
+              bc_p,
+              """\tif (IS_ERR(cookie)) {
+          \t\trc = PTR_ERR(cookie);
+          \t\tdev_err(bcdev->dev, "Failed to register panel event notifier, rc=%d\\n", rc);
+          \t}
+
+          \tpr_err("register panel notifier successful\\n");
+          \tbcdev->notifier_cookie = cookie;
+          \treturn 0;""",
+              """\tif (IS_ERR(cookie)) {
+          \t\trc = PTR_ERR(cookie);
+          \t\tdev_err(bcdev->dev, "Failed to register panel event notifier, rc=%d\\n", rc);
+          \t\treturn 0;
+          \t}
+
+          \tpr_info("register panel notifier successful\\n");
+          \tbcdev->notifier_cookie = cookie;
+          \treturn 0;""",
+              "bc-panel-err-ptr",
+          )
+
+          bc_txt = bc_p.read_text(encoding="utf-8")
+          bc_txt = bc_txt.replace(
+              "\tif (bcdev->notifier_cookie)\n\t\tpanel_event_notifier_unregister(bcdev->notifier_cookie);",
+              "\tif (!IS_ERR_OR_NULL(bcdev->notifier_cookie))\n\t\tpanel_event_notifier_unregister(bcdev->notifier_cookie);",
+          )
+          bc_p.write_text(bc_txt, encoding="utf-8")
+
+          replace_exact(
+              bc_p,
+              "\tbcdev->thermal_levels[0] = pst->prop[BATT_CHG_CTRL_LIM_MAX];\n\n"
+              "\trc = of_property_read_u32_array(node, \"qcom,thermal-mitigation\",\n"
+              "\t\t\t\t\t&bcdev->thermal_levels[1], len);\n"
+              "\tif (rc < 0) {\n"
+              "\t\tpr_err(\"Error in reading qcom,thermal-mitigation, rc=%d\\n\", rc);\n"
+              "\t\treturn rc;\n"
+              "\t}\n"
+              "\tbcdev->num_thermal_levels = MAX_THERMAL_LEVEL;\n"
+              "\tbcdev->thermal_fcc_ua = pst->prop[BATT_CHG_CTRL_LIM_MAX];",
+              "\tbcdev->thermal_levels[0] = pst->prop[BATT_CHG_CTRL_LIM_MAX];\n\n"
+              "\trc = of_property_read_u32_array(node, \"qcom,thermal-mitigation\",\n"
+              "\t\t\t\t\t&bcdev->thermal_levels[1], len);\n"
+              "\tif (rc < 0) {\n"
+              "\t\tpr_err(\"Error in reading qcom,thermal-mitigation, rc=%d\\n\", rc);\n"
+              "\t\treturn rc;\n"
+              "\t}\n"
+              "\tif (!bcdev->thermal_levels[0] && len > 0)\n"
+              "\t\tbcdev->thermal_levels[0] = bcdev->thermal_levels[1];\n"
+              "\tbcdev->num_thermal_levels = MAX_THERMAL_LEVEL;\n"
+              "\tbcdev->thermal_fcc_ua = bcdev->thermal_levels[0];",
+              "bc-thermal-fcc-fallback",
+          )
+
+          replace_exact(
+              bc_p,
+              "\tbattery_chg_notify_enable(bcdev);\n\n"
+              "\t/*\n"
+              "\t * Give some time after enabling notification so that USB adapter type",
+              "\tbattery_chg_notify_enable(bcdev);\n\n"
+              "\t/* Refresh max charge current once pmic_glink ADSP channel is up. */\n"
+              "\trc = read_property_id(bcdev, &bcdev->psy_list[PSY_TYPE_BATTERY],\n"
+              "\t\t\t      BATT_CHG_CTRL_LIM_MAX);\n"
+              "\tif (!rc && bcdev->psy_list[PSY_TYPE_BATTERY].prop[BATT_CHG_CTRL_LIM_MAX] > 0) {\n"
+              "\t\tu32 max_fcc = bcdev->psy_list[PSY_TYPE_BATTERY].prop[BATT_CHG_CTRL_LIM_MAX];\n"
+              "\t\tbcdev->thermal_fcc_ua = max_fcc;\n"
+              "\t\tif (bcdev->thermal_levels)\n"
+              "\t\t\tbcdev->thermal_levels[0] = max_fcc;\n"
+              "\t}\n\n"
+              "\t/*\n"
+              "\t * Give some time after enabling notification so that USB adapter type",
+              "bc-subsys-up-fcc-refresh",
+          )
+
+          replace_exact(
+              bc_p,
+              "\tunregister_reboot_notifier(&bcdev->shutdown_notifier);\n"
+              "\tunregister_reboot_notifier(&bcdev->reboot_notifier);\n"
+              "}\n\n"
+              "static const struct auxiliary_device_id battery_chg_match_table[]",
+              "\tunregister_reboot_notifier(&bcdev->shutdown_notifier);\n"
+              "\tunregister_reboot_notifier(&bcdev->reboot_notifier);\n"
+              "\tbcdev->dev->type = NULL;\n"
+              "}\n\n"
+              "static const struct auxiliary_device_id battery_chg_match_table[]",
+              "bc-remove-reset-dev-type",
+          )
+          print("[OK] 1/9 qti_battery_charger.c runtime safety fixes")
+
+          # ==================================================================
+          # 2. Port xiaomi/hwid (hwid.ko)
+          # ==================================================================
+          hwid_dir = mod / "xiaomi/hwid"
+          hwid_dir.mkdir(parents=True, exist_ok=True)
+          (hwid_dir / "hwid.h").write_text((ref / "hwid.h").read_text(encoding="utf-8"), encoding="utf-8")
+          hwid_c = (ref / "hwid.c").read_text(encoding="utf-8")
+          hwid_c = hwid_c.replace("#include <soc/qcom/socinfo.h>\n", "")
+          hwid_c = hwid_c.replace("char *SOC_207_PRODUCTS[] = {", "static char *SOC_207_PRODUCTS[] = {")
+          hwid_c = hwid_c.replace("int SOC_207_PRODUCT_CNT =", "static int SOC_207_PRODUCT_CNT =")
+          hwid_c = re.sub(
+              r"char\*\s*product_name_get\(void\)\s*\{.*?EXPORT_SYMBOL\(product_name_get\);",
+              """char *product_name_get(void)
+          {
+          \tint index = (int)project - 1;
+
+          \tif (index >= 0 && index < SOC_207_PRODUCT_CNT)
+          \t\treturn SOC_207_PRODUCTS[index];
+
+          \treturn "socrates";
+          }
+          EXPORT_SYMBOL(product_name_get);""",
+              hwid_c,
+              count=1,
+              flags=re.S,
+          )
+          (hwid_dir / "hwid.c").write_text(hwid_c, encoding="utf-8")
+          (hwid_dir / "Kbuild").write_text("obj-m += hwid.o\n", encoding="utf-8")
+          print("[OK] 2/9 xiaomi/hwid")
+
+          # ==================================================================
+          # 3. Port xiaomi/mi_disp_notifier (mi_disp_notifier.ko)
+          # ==================================================================
+          disp_noti_inc = mod / "include/vendor/drm/xiaomi"
+          disp_noti_inc.mkdir(parents=True, exist_ok=True)
+          (disp_noti_inc / "mi_disp_notifier.h").write_text(
+              (ref / "mi_disp_notifier.h").read_text(encoding="utf-8"), encoding="utf-8"
+          )
+          disp_noti_dir = mod / "xiaomi/mi_disp_notifier"
+          disp_noti_dir.mkdir(parents=True, exist_ok=True)
+          (disp_noti_dir / "mi_disp_notifier.c").write_text(
+              (ref / "mi_disp_notifier.c").read_text(encoding="utf-8"), encoding="utf-8"
+          )
+          (disp_noti_dir / "Kbuild").write_text("obj-m += mi_disp_notifier.o\n", encoding="utf-8")
+          print("[OK] 3/9 xiaomi/mi_disp_notifier")
+
+          # ==================================================================
+          # 4. Port xiaomi/wl2866d (wl2866d.ko)
+          # ==================================================================
+          wl_dir = mod / "xiaomi/wl2866d"
+          wl_dir.mkdir(parents=True, exist_ok=True)
+          wl_c = (ref / "wl2866d.c").read_text(encoding="utf-8")
+          wl_c = wl_c.replace("#include <linux/regulator/debug-regulator.h>\n", "")
+          wl_c = wl_c.replace(
+              """\trc = devm_regulator_debug_register(dev, wl2866d_reg->rdev);
+          \tif (rc)
+          \t\twl2866d_err(wl2866d_reg, "failed to register regulator rc = %d\\n",
+          \t\t\t    rc);
+          """,
+              "",
+          )
+          wl_c = wl_c.replace(
+              "static int wl2866d_pmic_probe(struct i2c_client *client,\n\t\t\t  const struct i2c_device_id *id)",
+              "static int wl2866d_pmic_probe(struct i2c_client *client)",
+          )
+          wl_c = wl_c.replace(
+              "\tif (!chip->regmap)\n\t\treturn -ENODEV;\n"
+              "\tchip->pinctrl = devm_pinctrl_get(&client->dev);\n"
+              "\tif (!chip->pinctrl) {\n\t\treturn -ENODEV;\n\t}",
+              "\tif (IS_ERR(chip->regmap))\n\t\treturn PTR_ERR(chip->regmap);\n"
+              "\tchip->pinctrl = devm_pinctrl_get(&client->dev);\n"
+              "\tif (IS_ERR(chip->pinctrl))\n\t\treturn PTR_ERR(chip->pinctrl);",
+          )
+          wl_c = wl_c.replace(
+              "static int wl2866d_pmic_remove(struct i2c_client *client)\n{\n\ti2c_set_clientdata(client, NULL);\n\n\treturn 0;\n}",
+              "static void wl2866d_pmic_remove(struct i2c_client *client)\n{\n\ti2c_set_clientdata(client, NULL);\n}",
+          )
+          wl_c = wl_c.replace(
+              "static const struct of_device_id wl2866d_pmic_match_table[] = {\n\t{ .compatible = \"xiaomi,wl2866d-pmic\" },\n\t{ },\n};",
+              "static const struct of_device_id wl2866d_pmic_match_table[] = {\n\t{ .compatible = \"xiaomi,wl2866d-pmic\" },\n\t{ },\n};\nMODULE_DEVICE_TABLE(of, wl2866d_pmic_match_table);",
+          )
+          (wl_dir / "wl2866d.c").write_text(wl_c, encoding="utf-8")
+          (wl_dir / "Kbuild").write_text("obj-m += wl2866d.o\n", encoding="utf-8")
+          print("[OK] 4/9 xiaomi/wl2866d")
+
+          # ==================================================================
+          # 5. Port xiaomi/xiaomi_touch (xiaomi_touch.ko)
+          # ==================================================================
+          xt_inc = mod / "include/vendor/linux/input"
+          xt_inc.mkdir(parents=True, exist_ok=True)
+          (xt_inc / "xiaomi_touch.h").write_text(
+              (ref / "xiaomi_touch.h").read_text(encoding="utf-8"), encoding="utf-8"
+          )
+          xt_dir = mod / "xiaomi/xiaomi_touch"
+          xt_dir.mkdir(parents=True, exist_ok=True)
+          xt_c = (ref / "xiaomi_touch.c").read_text(encoding="utf-8")
+          xt_c = xt_c.replace('#include "xiaomi_touch.h"', '#include <linux/input/xiaomi_touch.h>')
+          xt_c = xt_c.replace('class_create(THIS_MODULE, "touch")', 'class_create("touch")')
+          xt_c = xt_c.replace("if (!IS_ERR(panel_cookie_primary))", "if (!IS_ERR_OR_NULL(panel_cookie_primary))")
+          xt_c = xt_c.replace("if (!IS_ERR(panel_cookie_secondary))", "if (!IS_ERR_OR_NULL(panel_cookie_secondary))")
+          (xt_dir / "xiaomi_touch.c").write_text(xt_c, encoding="utf-8")
+          (xt_dir / "Kbuild").write_text("obj-m += xiaomi_touch.o\n", encoding="utf-8")
+          print("[OK] 5/9 xiaomi/xiaomi_touch")
+
+          # ==================================================================
+          # 6. Port xiaomi/mi_thermal_interface (mi_thermal_interface.ko)
+          # ==================================================================
+          mt_dir = mod / "xiaomi/mi_thermal_interface"
+          mt_dir.mkdir(parents=True, exist_ok=True)
+          mt_c = (ref / "mi_thermal_interface.c").read_text(encoding="utf-8")
+          mt_c = mt_c.replace('#include "../base/base.h"\n', "")
+          mt_c = mt_c.replace('#include "thermal_core.h"\n', "")
+          mt_c = re.sub(
+              r"static void create_thermal_message_node\(void\)\s*\{.*?\n\}\n\nstatic void destroy_thermal_message_node\(void\)\s*\{.*?\n\}",
+              """static void create_thermal_message_node(void)
+          {
+          \tint ret = 0;
+          \tstruct class *cls = thermal_get_class();
+
+          \tif (!cls) {
+          \t\tpr_err("%s: thermal_class is NULL\\n", __func__);
+          \t\treturn;
+          \t}
+          \tif (!mi_thermal_dev.class) {
+          \t\tmi_thermal_dev.class = cls;
+          \t\tmi_thermal_dev.dev =
+          \t\t\tdevice_create(mi_thermal_dev.class, NULL, 'H', NULL,
+          \t\t\t\t      "thermal_message");
+          \t\tif (IS_ERR_OR_NULL(mi_thermal_dev.dev)) {
+          \t\t\tpr_err("%s create device dev err\\n", __func__);
+          \t\t\tmi_thermal_dev.dev = NULL;
+          \t\t\tmi_thermal_dev.class = NULL;
+          \t\t\treturn;
+          \t\t}
+          \t\tmi_thermal_dev.attrs.attrs = mi_thermal_dev_attr_group;
+          \t\tret = sysfs_create_group(&mi_thermal_dev.dev->kobj,
+          \t\t\t\t\t &mi_thermal_dev.attrs);
+          \t\tif (ret) {
+          \t\t\tpr_err("%s ERROR: Cannot create sysfs structure!:%d\\n",
+          \t\t\t       __func__, ret);
+          \t\t\treturn;
+          \t\t}
+          \t}
+          }
+
+          static void destroy_thermal_message_node(void)
+          {
+          \tpr_info("%s: destroy_thermal_message_node\\n", __func__);
+          \tif (!IS_ERR_OR_NULL(mi_thermal_dev.dev)) {
+          \t\tsysfs_remove_group(&mi_thermal_dev.dev->kobj, &mi_thermal_dev.attrs);
+          \t\tmi_thermal_dev.dev = NULL;
+          \t}
+          \tif (mi_thermal_dev.class) {
+          \t\tdevice_destroy(mi_thermal_dev.class, 'H');
+          \t\tmi_thermal_dev.class = NULL;
+          \t}
+          }""",
+              mt_c,
+              count=1,
+              flags=re.S,
+          )
+          mt_c = mt_c.replace("if (prim_panel && !IS_ERR(cookie))", "if (prim_panel && !IS_ERR_OR_NULL(cookie))")
+          mt_c = mt_c.replace("if (sec_panel && !IS_ERR(cookie_sec))", "if (sec_panel && !IS_ERR_OR_NULL(cookie_sec))")
+          (mt_dir / "mi_thermal_interface.c").write_text(mt_c, encoding="utf-8")
+          (mt_dir / "Kbuild").write_text(
+              "obj-m += mi_thermal_interface.o\n"
+              "ccflags-y += -DCONFIG_MI_THERMAL_MULTI_CHARGE=1 -Wno-missing-prototypes -Wno-unused-function -Wno-unused-variable\n",
+              encoding="utf-8",
+          )
+          print("[OK] 6/9 xiaomi/mi_thermal_interface")
+
+          # ==================================================================
+          # 7. Port xiaomi/goodix_fod (goodix_fod.ko)
+          # ==================================================================
+          gf_dir = mod / "xiaomi/goodix_fod"
+          gf_dir.mkdir(parents=True, exist_ok=True)
+          for fn in ("gf_spi.h", "platform.c", "netlink.c", "gf_spi.c"):
+              shutil.copy2(ref / "goodix_fod" / fn, gf_dir / fn)
+
+          gf_c_p = gf_dir / "gf_spi.c"
+          gf_c = gf_c_p.read_text(encoding="utf-8")
+          gf_c = gf_c.replace("class_create(THIS_MODULE, CLASS_NAME)", "class_create(CLASS_NAME)")
+          gf_c = gf_c.replace(
+              "#if defined(USE_SPI_BUS)\nstatic int gf_remove(struct spi_device *spi)\n#elif defined(USE_PLATFORM_BUS)\nstatic int gf_remove(struct platform_device *pdev)\n#endif",
+              "#if defined(USE_SPI_BUS)\nstatic void gf_remove(struct spi_device *spi)\n#elif defined(USE_PLATFORM_BUS)\nstatic void gf_remove(struct platform_device *pdev)\n#endif",
+          )
+          gf_c = gf_c.replace(
+              "\tmutex_unlock(&device_list_lock);\n\treturn 0;\n}\n\nstatic struct of_device_id gx_match_table[]",
+              "\tmutex_unlock(&device_list_lock);\n}\n\nstatic struct of_device_id gx_match_table[]",
+          )
+          gf_c = gf_c.replace(
+              "static struct of_device_id gx_match_table[] = {\n\t{.compatible = GF_SPIDEV_NAME},\n\t{},\n};",
+              "static const struct of_device_id gx_match_table[] = {\n\t{.compatible = GF_SPIDEV_NAME},\n\t{},\n};\nMODULE_DEVICE_TABLE(of, gx_match_table);",
+          )
+          gf_c_p.write_text(gf_c, encoding="utf-8")
+
+          nl_p = gf_dir / "netlink.c"
+          nl_c = nl_p.read_text(encoding="utf-8")
+          nl_c = nl_c.replace("if (!message || !nl_sk || !pid)", "if (!message || !nl_sk || pid <= 0)")
+          nl_c = nl_c.replace("void nl_data_ready(", "static void nl_data_ready(")
+          nl_p.write_text(nl_c, encoding="utf-8")
+
+          (gf_dir / "Kbuild").write_text(
+              "obj-m += goodix_fod.o\n"
+              "goodix_fod-y := gf_spi.o platform.o netlink.o\n"
+              "ccflags-y += -DUSE_PLATFORM_BUS -DGOODIX_DRM_INTERFACE_WA -DCONFIG_INPUT_FINGERPRINT=1 "
+              "-Wno-missing-prototypes -Wno-unused-function -Wno-unused-variable -Wno-format\n",
+              encoding="utf-8",
+          )
+          print("[OK] 7/9 xiaomi/goodix_fod")
+
+          # ==================================================================
+          # 8. Patch goodix_berlin_driver for socrates GT9916S THP + xiaomi_touch
+          # ==================================================================
+          gt_dir = mod / "qcom/opensource/touch-drivers/goodix_berlin_driver"
+          gt_h = gt_dir / "goodix_ts_core.h"
+          gt_hw = gt_dir / "goodix_brl_hw.c"
+          gt_c = gt_dir / "goodix_ts_core.c"
+
+          replace_exact(
+              gt_h,
+              "#include <linux/input.h>\n",
+              "#include <linux/input.h>\n#include <linux/input/xiaomi_touch.h>\n",
+              "gt-h-inc",
+          )
+          replace_exact(
+              gt_h,
+              "\tbool invert_xy;\n",
+              "\tbool invert_xy;\n\tbool support_thp_fw;\n",
+              "gt-h-bdata",
+          )
+          replace_exact(
+              gt_h,
+              "\tint (*get_capacitance_data)(struct goodix_ts_core *cd,\n"
+              "\t\t\tstruct ts_rawdata_info *info);\n};",
+              "\tint (*get_capacitance_data)(struct goodix_ts_core *cd,\n"
+              "\t\t\tstruct ts_rawdata_info *info);\n"
+              "\tint (*set_coor_mode)(struct goodix_ts_core *cd);\n"
+              "\tint (*switch_report_rate)(struct goodix_ts_core *cd, bool high);\n};",
+              "gt-h-hwops",
+          )
+          replace_exact(
+              gt_h,
+              "\tbool qts_en;\n\tstruct completion init_thread_done;\n\tstruct mutex tui_transition_lock;\n};",
+              "\tbool qts_en;\n"
+              "\tbool high_report_rate;\n"
+              "\tbool nonui_enabled;\n"
+              "\tstruct xiaomi_touch_interface xiaomi_touch;\n"
+              "\tstruct completion init_thread_done;\n"
+              "\tstruct mutex tui_transition_lock;\n};",
+              "gt-h-core",
+          )
+
+          replace_exact(
+              gt_hw,
+              "static struct goodix_ts_hw_ops brl_hw_ops = {",
+              """#define GOODIX_BRLD_CMD_RAWDATA 0x90
+          #define GOODIX_BRLD_CMD_COORD 0x91
+          #define GOODIX_HIGH_RATE_CMD 0xC0
+
+          static int brl_set_coor_mode(struct goodix_ts_core *cd)
+          {
+          \tstruct goodix_ts_cmd cmd;
+          \tint ret = 0;
+
+          \tif (cd->bus->ic_type != IC_TYPE_BERLIN_D)
+          \t\treturn ret;
+
+          \tif (cd->init_stage < CORE_INIT_STAGE2)
+          \t\treturn 0;
+
+          \tmemset(&cmd, 0, sizeof(cmd));
+          \tcmd.cmd = GOODIX_BRLD_CMD_RAWDATA;
+          \tcmd.data[0] = 0;
+          \tcmd.len = 5;
+          \tret = cd->hw_ops->send_cmd(cd, &cmd);
+          \tif (ret < 0) {
+          \t\tts_err("could not disable rawdata mode, err %d", ret);
+          \t\treturn ret;
+          \t}
+
+          \tmemset(&cmd, 0, sizeof(cmd));
+          \tcmd.cmd = GOODIX_BRLD_CMD_COORD;
+          \tcmd.data[0] = 0x81;
+          \tcmd.len = 5;
+          \tret = cd->hw_ops->send_cmd(cd, &cmd);
+          \tif (ret < 0) {
+          \t\tts_err("could not enable coor mode, err %d", ret);
+          \t\treturn ret;
+          \t}
+
+          \tts_info("enabled socrates GT9916S coordinate mode");
+          \treturn 0;
+          }
+
+          static int brl_switch_report_rate(struct goodix_ts_core *cd, bool high)
+          {
+          \tstruct goodix_ts_cmd cmd;
+          \tint ret = 0;
+
+          \tmemset(&cmd, 0, sizeof(cmd));
+          \tcmd.cmd = GOODIX_HIGH_RATE_CMD;
+          \tcmd.len = 5;
+          \tcmd.data[0] = high ? 1 : 0;
+          \tret = cd->hw_ops->send_cmd(cd, &cmd);
+          \tif (ret < 0) {
+          \t\tts_err("failed to send report rate cmd, high=%d err=%d", high, ret);
+          \t\treturn ret;
+          \t}
+          \tts_info("report rate switch: %s", high ? "480HZ" : "240HZ");
+          \tcd->high_report_rate = high;
+          \treturn 0;
+          }
+
+          static struct goodix_ts_hw_ops brl_hw_ops = {""",
+              "gt-hw-funcs",
+          )
+          replace_exact(
+              gt_hw,
+              "\t.get_capacitance_data = brl_get_capacitance_data,\n};",
+              "\t.get_capacitance_data = brl_get_capacitance_data,\n"
+              "\t.set_coor_mode = brl_set_coor_mode,\n"
+              "\t.switch_report_rate = brl_switch_report_rate,\n};",
+              "gt-hw-ops",
+          )
+
+          replace_exact(
+              gt_c,
+              "\t/*get pen-enable switch and pen keys, must after \"key map\"*/\n"
+              "\tboard_data->pen_enable = of_property_read_bool(node,\n"
+              "\t\t\t\t\t\"goodix,pen-enable\");",
+              "\tboard_data->support_thp_fw = of_property_read_bool(node,\n"
+              "\t\t\t\t\t\"goodix,support-thp-fw\");\n"
+              "\tif (board_data->support_thp_fw)\n"
+              "\t\tts_info(\"goodix THP firmware coordinate mode enabled\");\n\n"
+              "\t/*get pen-enable switch and pen keys, must after \"key map\"*/\n"
+              "\tboard_data->pen_enable = of_property_read_bool(node,\n"
+              "\t\t\t\t\t\"goodix,pen-enable\");",
+              "gt-c-dt-thp",
+          )
+          replace_exact(
+              gt_c,
+              "\t/* open esd */\n"
+              "\tgoodix_ts_blocking_notify(NOTIFY_RESUME, NULL);\n"
+              "\tts_info(\"Resume end\");",
+              "\t/* open esd */\n"
+              "\tgoodix_ts_blocking_notify(NOTIFY_RESUME, NULL);\n"
+              "\tif (core_data->board_data.support_thp_fw && hw_ops->set_coor_mode)\n"
+              "\t\thw_ops->set_coor_mode(core_data);\n"
+              "\tif (core_data->high_report_rate && hw_ops->switch_report_rate)\n"
+              "\t\thw_ops->switch_report_rate(core_data, true);\n"
+              "\tts_info(\"Resume end\");",
+              "gt-c-resume-thp",
+          )
+          replace_exact(
+              gt_c,
+              "\tcd->init_stage = CORE_INIT_STAGE2;\n"
+              "\tmutex_unlock(&goodix_later_init_tmutex);",
+              "\tcd->init_stage = CORE_INIT_STAGE2;\n"
+              "\tif (cd->board_data.support_thp_fw && cd->hw_ops->set_coor_mode)\n"
+              "\t\tcd->hw_ops->set_coor_mode(cd);\n"
+              "\tmutex_unlock(&goodix_later_init_tmutex);",
+              "gt-c-later-init-thp",
+          )
+          replace_exact(
+              gt_c,
+              "static int goodix_ts_probe(struct platform_device *pdev)",
+              """static int goodix_set_cur_value(void *private, enum touch_mode mode, int value)
+          {
+          \tstruct goodix_ts_core *ts_core = private;
+
+          \tswitch (mode) {
+          \tcase TOUCH_MODE_DOUBLETAP_GESTURE:
+          \t\tif (value)
+          \t\t\tts_core->gesture_type |= GESTURE_DOUBLE_TAP;
+          \t\telse
+          \t\t\tts_core->gesture_type &= ~GESTURE_DOUBLE_TAP;
+          \t\tbreak;
+          \tcase TOUCH_MODE_SINGLETAP_GESTURE:
+          \t\tif (value)
+          \t\t\tts_core->gesture_type |= GESTURE_SINGLE_TAP;
+          \t\telse
+          \t\t\tts_core->gesture_type &= ~GESTURE_SINGLE_TAP;
+          \t\tbreak;
+          \tcase TOUCH_MODE_FOD_PRESS_GESTURE:
+          \t\tif (value)
+          \t\t\tts_core->gesture_type |= GESTURE_FOD_PRESS;
+          \t\telse
+          \t\t\tts_core->gesture_type &= ~GESTURE_FOD_PRESS;
+          \t\tbreak;
+          \tcase TOUCH_MODE_NONUI_MODE:
+          \t\tts_core->nonui_enabled = value != 0;
+          \t\tbreak;
+          \tcase TOUCH_MODE_REPORT_RATE:
+          \t\tif (ts_core->hw_ops && ts_core->hw_ops->switch_report_rate)
+          \t\t\tts_core->hw_ops->switch_report_rate(ts_core, value != 0);
+          \t\tbreak;
+          \tdefault:
+          \t\treturn -EINVAL;
+          \t}
+          \treturn 0;
+          }
+
+          static int goodix_get_mode_value(void *private, enum touch_mode mode)
+          {
+          \tstruct goodix_ts_core *ts_core = private;
+
+          \tswitch (mode) {
+          \tcase TOUCH_MODE_DOUBLETAP_GESTURE:
+          \t\treturn (ts_core->gesture_type & GESTURE_DOUBLE_TAP) != 0;
+          \tcase TOUCH_MODE_SINGLETAP_GESTURE:
+          \t\treturn (ts_core->gesture_type & GESTURE_SINGLE_TAP) != 0;
+          \tcase TOUCH_MODE_FOD_PRESS_GESTURE:
+          \t\treturn (ts_core->gesture_type & GESTURE_FOD_PRESS) != 0;
+          \tcase TOUCH_MODE_NONUI_MODE:
+          \t\treturn ts_core->nonui_enabled ? 2 : 0;
+          \tcase TOUCH_MODE_REPORT_RATE:
+          \t\treturn ts_core->high_report_rate ? 1 : 0;
+          \tdefault:
+          \t\treturn -EINVAL;
+          \t}
+          }
+
+          static void goodix_xiaomi_touch_init(struct goodix_ts_core *ts_core)
+          {
+          \tts_core->xiaomi_touch.set_mode_value = goodix_set_cur_value;
+          \tts_core->xiaomi_touch.get_mode_value = goodix_get_mode_value;
+          \tts_core->xiaomi_touch.private = ts_core;
+          \tregister_xiaomi_touch_client(TOUCH_ID_PRIMARY, &ts_core->xiaomi_touch);
+          }
+
+          static void goodix_xiaomi_touch_deinit(struct goodix_ts_core *ts_core)
+          {
+          \tunregister_xiaomi_touch_client(TOUCH_ID_PRIMARY);
+          }
+
+          static int goodix_ts_probe(struct platform_device *pdev)""",
+              "gt-c-xiaomi-touch-funcs",
+          )
+          replace_exact(
+              gt_c,
+              "\tts_info(\"goodix_ts_core probe success\");\n\treturn 0;",
+              "\tgoodix_xiaomi_touch_init(core_data);\n"
+              "\tts_info(\"goodix_ts_core probe success\");\n\treturn 0;",
+              "gt-c-xiaomi-touch-reg",
+          )
+          replace_exact(
+              gt_c,
+              "\twait_for_completion(&core_data->init_thread_done);\n"
+              "\tif (core_data->qts_en)",
+              "\twait_for_completion(&core_data->init_thread_done);\n"
+              "\tgoodix_xiaomi_touch_deinit(core_data);\n"
+              "\tif (core_data->qts_en)",
+              "gt-c-xiaomi-touch-unreg",
+          )
+          print("[OK] 8/9 goodix_berlin_driver socrates THP & xiaomi_touch")
+
+          # ==================================================================
+          # 9. Port Cirrus Logic CS35L41 stereo speaker codec (cs35l41_dlkm.ko)
+          # ==================================================================
+          aud = mod / "qcom/opensource/audio-kernel"
+          cs_dir = aud / "asoc/codecs/cs35l41"
+          cs_dir.mkdir(parents=True, exist_ok=True)
+          for fn in ("Kbuild", "cs35l41.c", "cs35l41.h", "cs35l41-i2c.c", "cs35l41-tables.c", "wm_adsp.c", "wm_adsp.h", "wmfw.h"):
+              shutil.copy2(ref / "cs35l41" / fn, cs_dir / fn)
+
+          uapi_snd = aud / "include/uapi/audio/sound"
+          uapi_snd.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(ref / "cs35l41/sound_cs35l41.h", uapi_snd / "cs35l41.h")
+
+          cs_i2c_p = cs_dir / "cs35l41-i2c.c"
+          cs_i2c = cs_i2c_p.read_text(encoding="utf-8")
+          cs_i2c = cs_i2c.replace(
+              "static int cs35l41_i2c_probe(struct i2c_client *client,\n\t\t\t\tconst struct i2c_device_id *id)",
+              "static int cs35l41_i2c_probe(struct i2c_client *client)",
+          )
+          cs_i2c = cs_i2c.replace(
+              "static int cs35l41_i2c_remove(struct i2c_client *client)\n{\n\tstruct cs35l41_private *cs35l41 = i2c_get_clientdata(client);\n\n\treturn cs35l41_remove(cs35l41);\n}",
+              "static void cs35l41_i2c_remove(struct i2c_client *client)\n{\n\tstruct cs35l41_private *cs35l41 = i2c_get_clientdata(client);\n\n\tcs35l41_remove(cs35l41);\n}",
+          )
+          cs_i2c_p.write_text(cs_i2c, encoding="utf-8")
+
+          # Relax legacy Cirrus warning flags in cs35l41/Kbuild for Clang 22
+          cs_kb_p = cs_dir / "Kbuild"
+          cs_kb = cs_kb_p.read_text(encoding="utf-8")
+          cs_kb = cs_kb.replace("\t\t-Werror\\\n", "\t\t-Wno-missing-prototypes -Wno-unused-function -Wno-unused-variable -Wno-format -Wno-sometimes-uninitialized -Wno-uninitialized \\\n")
+          cs_kb_p.write_text(cs_kb, encoding="utf-8")
+
+          # Enable cs35l41 in audio-kernel/asoc/codecs/Kbuild, kalamaauto.conf, kalamaautoconf.h
+          codecs_kb = aud / "asoc/codecs/Kbuild"
+          if "cs35l41/" not in codecs_kb.read_text(encoding="utf-8"):
+              replace_exact(
+                  codecs_kb,
+                  "\tobj-y\t+= rouleur/\nendif",
+                  "\tobj-y\t+= rouleur/\n\tobj-y\t+= cs35l41/\nendif",
+                  "aud-codecs-kbuild-cs35l41",
+              )
+
+          kauto = aud / "config/kalamaauto.conf"
+          if "CONFIG_SND_SOC_CS35L41" not in kauto.read_text(encoding="utf-8"):
+              kauto.write_text(kauto.read_text(encoding="utf-8").rstrip() + "\nexport CONFIG_SND_SOC_CS35L41=m\n", encoding="utf-8")
+
+          kconfh = aud / "config/kalamaautoconf.h"
+          if "CONFIG_SND_SOC_CS35L41" not in kconfh.read_text(encoding="utf-8"):
+              kconfh.write_text(kconfh.read_text(encoding="utf-8").rstrip() + "\n#define CONFIG_SND_SOC_CS35L41 1\n", encoding="utf-8")
+
+          print("[OK] 9/9 cs35l41_dlkm audio codec")
+          PY
+
+      - name: Commit and push Stage 3 socrates drivers to KuryxCherry/mod (socrates-6.18)
+        run: |
+          set -euo pipefail
+          cd mod
+          git status --short | sed -n '1,100p'
+          git diff --stat
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "Dry run enabled; skipping commit and push."
+            exit 0
+          fi
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Nothing to commit."
+            exit 0
+          fi
+          git config user.name "KuryxCherry"
+          git config user.email "KuryxCherry@users.noreply.github.com"
+          git add -A
+          git commit -m "socrates: port Xiaomi drivers, Goodix THP mode, CS35L41 codec, and charger fixes for 6.18" \
+            -m "1. xiaomi/power-charger/qti_battery_charger.c:
+             - Guard panel notifier ERR_PTR handling on registration and unregister.
+             - Reset auxiliary device dev->type on remove.
+             - Initialize thermal_fcc_ua safely from DT fallback and refresh BATT_CHG_CTRL_LIM_MAX when pmic_glink comes up.
+          2. qcom/opensource/touch-drivers/goodix_berlin_driver:
+             - Port Redmi K60 Pro (socrates) GT9916S goodix,support-thp-fw coordinate-mode switch (brl_set_coor_mode) and 480Hz report-rate toggle (brl_switch_report_rate) from KuryxCherry/android_kernel_xiaomi_sm8550 (lineage-24.0 @ a2926f5da8e0).
+             - Register xiaomi_touch client callbacks for DT2W, single-tap, FOD press, non-UI mode, and report rate.
+          3. Port Xiaomi socrates drivers from KuryxCherry/android_kernel_xiaomi_sm8550 (lineage-24.0 @ a2926f5da8e0, original authors Xiaomi / The LineageOS Project / Goodix) with Linux 6.18 API adaptation:
+             - xiaomi/hwid (hwid.ko)
+             - xiaomi/mi_disp_notifier (mi_disp_notifier.ko)
+             - xiaomi/wl2866d (wl2866d.ko)
+             - xiaomi/xiaomi_touch (xiaomi_touch.ko)
+             - xiaomi/mi_thermal_interface (mi_thermal_interface.ko, using exported thermal_get_class)
+             - xiaomi/goodix_fod (goodix_fod.ko)
+          4. Port Cirrus Logic CS35L41 stereo speaker codec (cs35l41_dlkm.ko) from KuryxCherry/android_kernel_xiaomi_sm8550-modules (lineage-24.0, Cirrus Logic Inc.) to qcom/opensource/audio-kernel/asoc/codecs/cs35l41/ for Linux 6.18."
+          git push origin HEAD:socrates-6.18
