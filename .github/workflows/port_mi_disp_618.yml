@@ -36,15 +36,10 @@ jobs:
           set -euo pipefail
           mkdir -p out_report
 
-          # 1. Import all mi_disp new files + UAPI header from LineageOS HEAD
-          #    (already includes commits 1a1a2872, e805323b, a7d03c2f, 8f59ee9b)
           git checkout los/lineage-24.0 -- \
             qcom/opensource/display-drivers/include/uapi/display/drm/mi_disp.h \
             qcom/opensource/display-drivers/msm/mi_disp
 
-          # 2. Extract 266625ea patch excluding mi_disp/*, mi_disp.h, build metadata,
-          #    and the 3 files where 6.18 QCOM display-drivers has newer non-mi_disp fixes
-          #    (msm_fb.c, sde_plane.c, sde_encoder_phys_wb.c).
           C_IMP="266625ea98849772789544f6d57809f7a7e88c8b"
           git diff "${C_IMP}^" "${C_IMP}" -- \
             'qcom/opensource/display-drivers/' \
@@ -58,15 +53,12 @@ jobs:
             ':!qcom/opensource/display-drivers/msm/sde/sde_encoder_phys_wb.c' \
             > out_report/imp.patch
 
-          # 3-way apply (expected conflicts on 9 known files; resolved deterministically below)
           git apply --3way --ignore-whitespace out_report/imp.patch || true
 
-          # 3. Also apply a9233bf6 (drm/msm/dsi: unwind clock request when enable fails)
           git diff "a9233bf62d465bb3297573a2768ba440c44dd602^" "a9233bf62d465bb3297573a2768ba440c44dd602" -- \
             'qcom/opensource/display-drivers/msm/dsi/dsi_ctrl.c' > out_report/dsi_ctrl_unwind.patch
           git apply --ignore-whitespace out_report/dsi_ctrl_unwind.patch
 
-          # 4. Deterministic conflict resolution + follow-up commits (6960ce9e, e70de9ac) + Linux 6.18 API fixes
           python3 - <<'PY'
           import os, re, glob
 
@@ -100,7 +92,6 @@ jobs:
                   f.write(new_text)
               print(f"Resolved {count} conflict(s) in {relpath}")
 
-          # Simple policies
           resolve_all("msm/dsi/dsi_defs.h", "theirs")
           resolve_all("msm/dsi/dsi_display.h", "theirs")
           resolve_all("msm/dsi/dsi_panel.h", "theirs")
@@ -110,10 +101,13 @@ jobs:
           resolve_all("msm/sde/sde_connector.c", "theirs")
           resolve_all("msm/sde/sde_encoder_phys_vid.c", "both")
 
-          # dsi_display.c custom conflict resolution
           def resolve_dsi_display(n, ours, theirs):
               if "pm8941-pwrkey.h" in ours:
-                  return "#include <linux/pm8941-pwrkey.h>\n#include <video/mipi_display.h>\n#include <drm/xiaomi/mi_disp_notifier.h>\n\n"
+                  return (
+                      "#include <linux/pm8941-pwrkey.h>\n"
+                      "#include <video/mipi_display.h>\n"
+                      "#include <drm/xiaomi/mi_disp_notifier.h>\n\n"
+                  )
               if "mi_dsi_display_get_cmdline_panel_info" in theirs:
                   return theirs
               if "M1_PANEL_PA" in theirs:
@@ -121,14 +115,8 @@ jobs:
               if "component add success" in theirs:
                   return theirs
               if "if (!splash_dms)" in ours and "PANEL_STATE_ON" in theirs:
-                  # Keep if (!splash_dms) guard from 6.18 AND Xiaomi splash init inside it
                   lines = theirs.splitlines(True)
-                  indented = []
-                  for ln in lines:
-                      if ln.strip():
-                          indented.append("\t" + ln)
-                      else:
-                          indented.append(ln)
+                  indented = [("\t" + ln if ln.strip() else ln) for ln in lines]
                   return (
                       "\t\tif (!splash_dms) {\n"
                       + "".join(indented)
@@ -138,7 +126,7 @@ jobs:
 
           resolve_all("msm/dsi/dsi_display.c", resolve_dsi_display)
 
-          # Apply commit 6960ce9e: Keep LHBM alpha in sync with backlight changes (dsi_panel.c)
+          # Commit 6960ce9e: Keep LHBM alpha in sync with backlight changes
           dp_path = os.path.join(ROOT, "msm/dsi/dsi_panel.c")
           with open(dp_path, "r", encoding="utf-8") as f:
               dp = f.read()
@@ -157,141 +145,156 @@ jobs:
                   f.write(dp)
               print("Applied 6960ce9e (LHBM alpha sync) to dsi_panel.c")
 
-          # Apply commit e70de9ac: Notify power changes with mi_disp_notifier (dsi_display.c)
+          # Commit e70de9ac: Notify power changes with mi_disp_notifier (with notify_data=NULL init fix)
           dd_path = os.path.join(ROOT, "msm/dsi/dsi_display.c")
           with open(dd_path, "r", encoding="utf-8") as f:
               dd = f.read()
-          old_set_power = """int dsi_display_set_power(struct drm_connector *connector,
-\t\tint power_mode, void *disp)
-{
-\tstruct dsi_display *display = disp;
-\tint rc = 0;"""
-          new_set_power = """int dsi_display_set_power(struct drm_connector *connector,
-\t\tint power_mode, void *disp)
-{
-\tstruct dsi_display *display = disp;
-\tstruct mi_disp_notifier *notify_data = NULL;
-\tunsigned long notify_event = 0;
-\tint mi_power_mode = MI_DISP_DPMS_POWERDOWN;
-\tint rc = 0;"""
+
+          old_set_power = "\n".join([
+              "int dsi_display_set_power(struct drm_connector *connector,",
+              "\t\tint power_mode, void *disp)",
+              "{",
+              "\tstruct dsi_display *display = disp;",
+              "\tint rc = 0;",
+          ])
+          new_set_power = "\n".join([
+              "int dsi_display_set_power(struct drm_connector *connector,",
+              "\t\tint power_mode, void *disp)",
+              "{",
+              "\tstruct dsi_display *display = disp;",
+              "\tstruct mi_disp_notifier *notify_data = NULL;",
+              "\tunsigned long notify_event = 0;",
+              "\tint mi_power_mode = MI_DISP_DPMS_POWERDOWN;",
+              "\tint rc = 0;",
+          ])
           assert old_set_power in dd, "dsi_display_set_power header not found"
           dd = dd.replace(old_set_power, new_set_power, 1)
 
-          old_switch = """\tswitch (power_mode) {
-\tcase SDE_MODE_DPMS_LP1:
-\t\tdisplay->panel->power_mode = power_mode;
-\t\trc = dsi_panel_set_lp1(display->panel);
-\t\tbreak;
-\tcase SDE_MODE_DPMS_LP2:
-\t\tdisplay->panel->power_mode = power_mode;
-\t\trc = dsi_panel_set_lp2(display->panel);
-\t\tbreak;
-\tcase SDE_MODE_DPMS_ON:
-\t\tif ((display->panel->power_mode == SDE_MODE_DPMS_LP1) ||
-\t\t\t(display->panel->power_mode == SDE_MODE_DPMS_LP2)) {
-\t\t\trc = dsi_panel_set_nolp(display->panel);
-\t\t\t/* Because M1 exit AOD mode, the TE will be 120HZ */
-\t\t\tif(mi_get_panel_id_by_dsi_panel(display->panel) == M1_PANEL_PA)
-\t\t\t\trc = dsi_panel_switch(display->panel);
-\t\t}
-\t\tbreak;
-\tcase SDE_MODE_DPMS_OFF:
-\t\tif (mi_disp_lhbm_fod_enabled(display->panel))
-\t\t\tmi_disp_lhbm_fod_allow_tx_lhbm(display, false);
-\t\tmi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),
-\t\t\tMI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);
-\tdefault:
-\t\tmutex_unlock(&display->panel->mi_cfg.doze_lock);
-\t\treturn rc;
-\t}"""
-          new_switch = """\tswitch (power_mode) {
-\tcase SDE_MODE_DPMS_LP1:
-\t\tdisplay->panel->power_mode = power_mode;
-\t\tnotify_event = MI_DISP_DPMS_EARLY_EVENT;
-\t\tmi_power_mode = MI_DISP_DPMS_LP1;
-\t\trc = dsi_panel_set_lp1(display->panel);
-\t\tbreak;
-\tcase SDE_MODE_DPMS_LP2:
-\t\tdisplay->panel->power_mode = power_mode;
-\t\tnotify_event = MI_DISP_DPMS_EARLY_EVENT;
-\t\tmi_power_mode = MI_DISP_DPMS_LP2;
-\t\trc = dsi_panel_set_lp2(display->panel);
-\t\tbreak;
-\tcase SDE_MODE_DPMS_ON:
-\t\tif ((display->panel->power_mode == SDE_MODE_DPMS_LP1) ||
-\t\t\t(display->panel->power_mode == SDE_MODE_DPMS_LP2)) {
-\t\t\trc = dsi_panel_set_nolp(display->panel);
-\t\t\t/* Because M1 exit AOD mode, the TE will be 120HZ */
-\t\t\tif(mi_get_panel_id_by_dsi_panel(display->panel) == M1_PANEL_PA)
-\t\t\t\trc = dsi_panel_switch(display->panel);
-\t\t}
-\t\tnotify_event = MI_DISP_DPMS_EVENT;
-\t\tmi_power_mode = MI_DISP_DPMS_ON;
-\t\tbreak;
-\tcase SDE_MODE_DPMS_OFF:
-\t\tif (mi_disp_lhbm_fod_enabled(display->panel))
-\t\t\tmi_disp_lhbm_fod_allow_tx_lhbm(display, false);
-\t\tmi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),
-\t\t\tMI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);
-\t\tnotify_event = MI_DISP_DPMS_EARLY_EVENT;
-\t\tmi_power_mode = MI_DISP_DPMS_POWERDOWN;
-\t\tgoto notify;
-\tdefault:
-\t\tgoto free;
-\t}"""
+          old_switch = "\n".join([
+              "\tswitch (power_mode) {",
+              "\tcase SDE_MODE_DPMS_LP1:",
+              "\t\tdisplay->panel->power_mode = power_mode;",
+              "\t\trc = dsi_panel_set_lp1(display->panel);",
+              "\t\tbreak;",
+              "\tcase SDE_MODE_DPMS_LP2:",
+              "\t\tdisplay->panel->power_mode = power_mode;",
+              "\t\trc = dsi_panel_set_lp2(display->panel);",
+              "\t\tbreak;",
+              "\tcase SDE_MODE_DPMS_ON:",
+              "\t\tif ((display->panel->power_mode == SDE_MODE_DPMS_LP1) ||",
+              "\t\t\t(display->panel->power_mode == SDE_MODE_DPMS_LP2)) {",
+              "\t\t\trc = dsi_panel_set_nolp(display->panel);",
+              "\t\t\t/* Because M1 exit AOD mode, the TE will be 120HZ */",
+              "\t\t\tif(mi_get_panel_id_by_dsi_panel(display->panel) == M1_PANEL_PA)",
+              "\t\t\t\trc = dsi_panel_switch(display->panel);",
+              "\t\t}",
+              "\t\tbreak;",
+              "\tcase SDE_MODE_DPMS_OFF:",
+              "\t\tif (mi_disp_lhbm_fod_enabled(display->panel))",
+              "\t\t\tmi_disp_lhbm_fod_allow_tx_lhbm(display, false);",
+              "\t\tmi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),",
+              "\t\t\tMI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);",
+              "\tdefault:",
+              "\t\tmutex_unlock(&display->panel->mi_cfg.doze_lock);",
+              "\t\treturn rc;",
+              "\t}",
+          ])
+          new_switch = "\n".join([
+              "\tswitch (power_mode) {",
+              "\tcase SDE_MODE_DPMS_LP1:",
+              "\t\tdisplay->panel->power_mode = power_mode;",
+              "\t\tnotify_event = MI_DISP_DPMS_EARLY_EVENT;",
+              "\t\tmi_power_mode = MI_DISP_DPMS_LP1;",
+              "\t\trc = dsi_panel_set_lp1(display->panel);",
+              "\t\tbreak;",
+              "\tcase SDE_MODE_DPMS_LP2:",
+              "\t\tdisplay->panel->power_mode = power_mode;",
+              "\t\tnotify_event = MI_DISP_DPMS_EARLY_EVENT;",
+              "\t\tmi_power_mode = MI_DISP_DPMS_LP2;",
+              "\t\trc = dsi_panel_set_lp2(display->panel);",
+              "\t\tbreak;",
+              "\tcase SDE_MODE_DPMS_ON:",
+              "\t\tif ((display->panel->power_mode == SDE_MODE_DPMS_LP1) ||",
+              "\t\t\t(display->panel->power_mode == SDE_MODE_DPMS_LP2)) {",
+              "\t\t\trc = dsi_panel_set_nolp(display->panel);",
+              "\t\t\t/* Because M1 exit AOD mode, the TE will be 120HZ */",
+              "\t\t\tif(mi_get_panel_id_by_dsi_panel(display->panel) == M1_PANEL_PA)",
+              "\t\t\t\trc = dsi_panel_switch(display->panel);",
+              "\t\t}",
+              "\t\tnotify_event = MI_DISP_DPMS_EVENT;",
+              "\t\tmi_power_mode = MI_DISP_DPMS_ON;",
+              "\t\tbreak;",
+              "\tcase SDE_MODE_DPMS_OFF:",
+              "\t\tif (mi_disp_lhbm_fod_enabled(display->panel))",
+              "\t\t\tmi_disp_lhbm_fod_allow_tx_lhbm(display, false);",
+              "\t\tmi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),",
+              "\t\t\tMI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);",
+              "\t\tnotify_event = MI_DISP_DPMS_EARLY_EVENT;",
+              "\t\tmi_power_mode = MI_DISP_DPMS_POWERDOWN;",
+              "\t\tgoto notify;",
+              "\tdefault:",
+              "\t\tgoto free;",
+              "\t}",
+          ])
           assert old_switch in dd, "dsi_display_set_power switch block not found"
           dd = dd.replace(old_switch, new_switch, 1)
 
-          old_end = """\t\tmi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),
-\t\t\tMI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);
-\t}
-
-\tmutex_unlock(&display->panel->mi_cfg.doze_lock);
-\treturn rc;"""
-          new_end = """\t\tmi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),
-\t\t\tMI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);
-\t}
-
-notify:
-\tnotify_data = kzalloc(sizeof(struct mi_disp_notifier), GFP_KERNEL);
-\tif (notify_data != NULL && notify_event != 0) {
-\t\tDSI_INFO("notifying power mode %d", mi_power_mode);
-\t\tnotify_data->disp_id = mi_get_disp_id(display->display_type);
-\t\tnotify_data->data = &mi_power_mode;
-\t\tmi_disp_notifier_call_chain(notify_event, notify_data);
-\t} else if (notify_event != 0) {
-\t\tDSI_ERR("could not allocate notify data memory");
-\t}
-
-free:
-\tkfree(notify_data);
-\tmutex_unlock(&display->panel->mi_cfg.doze_lock);
-\treturn rc;"""
+          old_end = "\n".join([
+              "\t\tmi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),",
+              "\t\t\tMI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);",
+              "\t}",
+              "",
+              "\tmutex_unlock(&display->panel->mi_cfg.doze_lock);",
+              "\treturn rc;",
+          ])
+          new_end = "\n".join([
+              "\t\tmi_disp_feature_event_notify_by_type(mi_get_disp_id(display->display_type),",
+              "\t\t\tMI_DISP_EVENT_POWER, sizeof(power_mode), power_mode);",
+              "\t}",
+              "",
+              "notify:",
+              "\tnotify_data = kzalloc(sizeof(struct mi_disp_notifier), GFP_KERNEL);",
+              "\tif (notify_data != NULL && notify_event != 0) {",
+              '\t\tDSI_INFO("notifying power mode %d", mi_power_mode);',
+              "\t\tnotify_data->disp_id = mi_get_disp_id(display->display_type);",
+              "\t\tnotify_data->data = &mi_power_mode;",
+              "\t\tmi_disp_notifier_call_chain(notify_event, notify_data);",
+              "\t} else if (notify_event != 0) {",
+              '\t\tDSI_ERR("could not allocate notify data memory");',
+              "\t}",
+              "",
+              "free:",
+              "\tkfree(notify_data);",
+              "\tmutex_unlock(&display->panel->mi_cfg.doze_lock);",
+              "\treturn rc;",
+          ])
           assert old_end in dd, "dsi_display_set_power tail block not found"
           dd = dd.replace(old_end, new_end, 1)
           with open(dd_path, "w", encoding="utf-8") as f:
               f.write(dd)
           print("Applied e70de9ac (mi_disp_notifier power callback) to dsi_display.c")
 
-          # Fix duplicate prototypes in dsi_panel.h
+          # Deduplicate cmd_packet prototypes in dsi_panel.h
           dph_path = os.path.join(ROOT, "msm/dsi/dsi_panel.h")
           with open(dph_path, "r", encoding="utf-8") as f:
               dph = f.read()
-          dup_block = """int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt);
-int dsi_panel_alloc_cmd_packets(struct dsi_panel_cmd_set *cmd,
-\t\t\t\tu32 packet_count);
-int dsi_panel_create_cmd_packets(const char *data,
-\t\t\t\tu32 length, u32 count, struct dsi_cmd_desc *cmd);
-void dsi_panel_destroy_cmd_packets(struct dsi_panel_cmd_set *set);
-void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);
-"""
+          dup_block = "\n".join([
+              "int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt);",
+              "int dsi_panel_alloc_cmd_packets(struct dsi_panel_cmd_set *cmd,",
+              "\t\t\t\tu32 packet_count);",
+              "int dsi_panel_create_cmd_packets(const char *data,",
+              "\t\t\t\tu32 length, u32 count, struct dsi_cmd_desc *cmd);",
+              "void dsi_panel_destroy_cmd_packets(struct dsi_panel_cmd_set *set);",
+              "void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);",
+              "",
+          ])
           if dup_block in dph:
               dph = dph.replace(dup_block, "", 1)
               with open(dph_path, "w", encoding="utf-8") as f:
                   f.write(dph)
               print("Deduplicated cmd_packet prototypes in dsi_panel.h")
 
-          # Fix duplicate mi_disp_print.o & warning flags in msm/Kbuild
+          # Clean msm/Kbuild (deduplicate mi_disp_print.o & set Linux 6.18 clang flags)
           kb_path = os.path.join(ROOT, "msm/Kbuild")
           with open(kb_path, "r", encoding="utf-8") as f:
               kb = f.read()
@@ -300,7 +303,6 @@ void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);
               "\t\t\t     mi_disp/mi_disp_debugfs.o \\\n",
               1,
           )
-          # Avoid clang-22 -Werror tripping on harmless Xiaomi mi_disp warnings
           kb = kb.replace(
               "ccflags-y += $(LINUX_INC)",
               "ccflags-y += $(LINUX_INC) -Wno-error -Wno-unused-function -Wno-unused-variable -Wno-format -Wno-missing-prototypes -Wno-sometimes-uninitialized -Wno-uninitialized -Wno-enum-conversion -Wno-implicit-fallthrough",
@@ -311,7 +313,6 @@ void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);
           print("Updated msm/Kbuild")
 
           # Linux 6.18 API adaptations inside msm/mi_disp/
-          # 1. mi_disp_core.c: class_create(THIS_MODULE, ...) -> class_create(...)
           p = os.path.join(ROOT, "msm/mi_disp/mi_disp_core.c")
           with open(p, "r", encoding="utf-8") as f:
               s = f.read()
@@ -320,7 +321,6 @@ void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
 
-          # 2. mi_disp_feature.c: no_llseek -> noop_llseek
           p = os.path.join(ROOT, "msm/mi_disp/mi_disp_feature.c")
           with open(p, "r", encoding="utf-8") as f:
               s = f.read()
@@ -329,7 +329,6 @@ void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
 
-          # 3. mi_disp_procfs.c: PDE_DATA -> pde_data
           p = os.path.join(ROOT, "msm/mi_disp/mi_disp_procfs.c")
           with open(p, "r", encoding="utf-8") as f:
               s = f.read()
@@ -338,33 +337,35 @@ void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
 
-          # 4. mi_disp_parser.c: of_get_named_gpio_flags -> of_get_named_gpio + of_parse_phandle_with_args
           p = os.path.join(ROOT, "msm/mi_disp/mi_disp_parser.c")
           with open(p, "r", encoding="utf-8") as f:
               s = f.read()
-          old_esd = """\tstruct mi_dsi_panel_cfg *mi_cfg = &panel->mi_cfg;
-
-\tmi_cfg->esd_err_irq_gpio = of_get_named_gpio_flags(
-\t\t\tutils->data, "mi,esd-err-irq-gpio",
-\t\t\t0, (enum of_gpio_flags *)&(mi_cfg->esd_err_irq_flags));"""
-          new_esd = """\tstruct mi_dsi_panel_cfg *mi_cfg = &panel->mi_cfg;
-\tstruct of_phandle_args args;
-
-\tmi_cfg->esd_err_irq_gpio = of_get_named_gpio(
-\t\t\tutils->data, "mi,esd-err-irq-gpio", 0);
-\tmi_cfg->esd_err_irq_flags = 0;
-\tif (!of_parse_phandle_with_args(utils->data, "mi,esd-err-irq-gpio",
-\t\t\t"#gpio-cells", 0, &args)) {
-\t\tif (args.args_count >= 2)
-\t\t\tmi_cfg->esd_err_irq_flags = args.args[1];
-\t\tof_node_put(args.np);
-\t}"""
+          old_esd = "\n".join([
+              "\tstruct mi_dsi_panel_cfg *mi_cfg = &panel->mi_cfg;",
+              "",
+              "\tmi_cfg->esd_err_irq_gpio = of_get_named_gpio_flags(",
+              '\t\t\tutils->data, "mi,esd-err-irq-gpio",',
+              "\t\t\t0, (enum of_gpio_flags *)&(mi_cfg->esd_err_irq_flags));",
+          ])
+          new_esd = "\n".join([
+              "\tstruct mi_dsi_panel_cfg *mi_cfg = &panel->mi_cfg;",
+              "\tstruct of_phandle_args args;",
+              "",
+              "\tmi_cfg->esd_err_irq_gpio = of_get_named_gpio(",
+              '\t\t\tutils->data, "mi,esd-err-irq-gpio", 0);',
+              "\tmi_cfg->esd_err_irq_flags = 0;",
+              '\tif (!of_parse_phandle_with_args(utils->data, "mi,esd-err-irq-gpio",',
+              '\t\t\t"#gpio-cells", 0, &args)) {',
+              "\t\tif (args.args_count >= 2)",
+              "\t\t\tmi_cfg->esd_err_irq_flags = args.args[1];",
+              "\t\tof_node_put(args.np);",
+              "\t}",
+          ])
           assert old_esd in s, "of_get_named_gpio_flags block not found in mi_disp_parser.c"
           s = s.replace(old_esd, new_esd, 1)
           with open(p, "w", encoding="utf-8") as f:
               f.write(s)
 
-          # 5. Treewide sweep inside mi_disp/ for strlcpy -> strscpy and del_timer -> timer_delete
           for fp in glob.glob(os.path.join(ROOT, "msm/mi_disp/*.[ch]")):
               with open(fp, "r", encoding="utf-8") as f:
                   s = f.read()
@@ -377,7 +378,6 @@ void dsi_panel_dealloc_cmd_packets(struct dsi_panel_cmd_set *set);
                       f.write(s)
                   print(f"Applied 6.18 sweep fixes to {fp}")
 
-          # 6. Final verification: zero conflict markers anywhere in display-drivers
           for dirpath, _, files in os.walk(ROOT):
               for fn in files:
                   fp = os.path.join(dirpath, fn)
